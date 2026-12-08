@@ -1,0 +1,68 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows-release:
+    runs-on: windows-latest
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install dependencies & PyInstaller
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt pyinstaller
+
+      - name: Run unit tests
+        run: python -m unittest discover -s tests -v
+
+      - name: Build standalone HD2_AnimFixer.exe
+        shell: pwsh
+        run: |
+          pyinstaller --noconfirm --clean --onefile --windowed `
+            --name HD2_AnimFixer `
+            --add-data "snapshots/bones_history.json;snapshots" `
+            --hidden-import hd2_anim_fixer.gui `
+            --hidden-import lz4.block `
+            --hidden-import lz4.frame `
+            hd2_anim_fix.py
+
+      - name: Package release ZIP
+        shell: pwsh
+        run: |
+          $tag = if ($env:GITHUB_REF -like 'refs/tags/*') { $env:GITHUB_REF_NAME } else { 'dev' }
+          $stage = Join-Path $PWD 'build\release_stage'
+          New-Item -ItemType Directory -Force -Path $stage | Out-Null
+          Copy-Item 'dist\HD2_AnimFixer.exe' (Join-Path $stage 'HD2_AnimFixer.exe')
+          Copy-Item 'README.md' (Join-Path $stage 'README.md')
+          Copy-Item 'README.zh-CN.md' (Join-Path $stage 'README.zh-CN.md')
+          Copy-Item 'LICENSE' (Join-Path $stage 'LICENSE')
+          New-Item -ItemType Directory -Force -Path 'release' | Out-Null
+          $zipPath = "release/HD2_AnimFixer-$tag-win64.zip"
+          Compress-Archive -Path "$stage\*" -DestinationPath $zipPath -Force
+
+      - name: Upload workflow artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: HD2_AnimFixer-win64
+          path: release/HD2_AnimFixer-*-win64.zip
+
+      - name: Publish GitHub Release
+        if: startsWith(github.ref, 'refs/tags/')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: release/HD2_AnimFixer-*-win64.zip
+          generate_release_notes: true

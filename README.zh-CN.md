@@ -18,8 +18,14 @@
 - **防误改保护与自动备份**：检测到补丁自带修改版 `.bones` 时默认警告并跳过，避免破坏自定义素体骨架；覆盖文件前自动备份至 `backups/<时间戳>/`，`.zip` 默认生成 `*_fixed.zip`。
 - **中英双语界面 + 双击/拖放操作**：支持命令行 `--lang zh|en` 与图形窗口右上角实时切换语言，支持在 Windows 下直接拖拽文件夹、`.zip`、`.patch_*` 到窗内或 `.bat` 图标上运行。
 
-## 安装依赖
+## 安装与运行
 
+### 方式一：下载 Windows 独立可执行版（推荐普通玩家，免装 Python）
+1. 前往仓库右侧 [**Releases**](../../releases) 下载最新的 `HD2_AnimFixer-v*-win64.zip`。
+2. 解压出 `HD2_AnimFixer.exe`，直接双击打开（或把 Mod 文件夹 / `.zip` / `*.patch_*` 直接拖到 `.exe` 图标上启动）。
+3. 运行缓存、覆盖备份与新增骨架快照会自动保存在 `%LOCALAPPDATA%\HD2_AnimFixer\`。
+
+### 方式二：从源码运行（Python 环境）
 1. 安装 **Python 3.10+**（Windows 安装时请确保包含 Tkinter，官方安装包默认附带）。
 2. 安装唯一外部依赖 `lz4`：
    ```bash

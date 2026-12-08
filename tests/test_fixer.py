@@ -330,6 +330,38 @@ class PortableFixerTests(unittest.TestCase):
         gui.root.after(100, gui.root.destroy)
         gui.run()
 
+    def test_frozen_gui_drag_drop_routing(self) -> None:
+        import hd2_anim_fixer.cli as cli_mod
+        import hd2_anim_fixer.gui as gui_mod
+
+        called = {}
+
+        def _fake_launch_gui(initial_paths=None, game_data=None, lang=None):
+            called["initial_paths"] = initial_paths
+            called["lang"] = lang
+
+        orig_frozen = getattr(sys, "frozen", None)
+        orig_out, orig_err = sys.stdout, sys.stderr
+        orig_launch = gui_mod.launch_gui
+        try:
+            sys.frozen = True
+            sys.stdout = None
+            sys.stderr = None
+            gui_mod.launch_gui = _fake_launch_gui
+            rc = cli_mod.main(["--lang", "zh", "D:/Mods/SampleMod"])
+            self.assertEqual(rc, 0)
+            self.assertEqual(called["initial_paths"], [Path("D:/Mods/SampleMod")])
+            self.assertEqual(called["lang"], "zh")
+        finally:
+            if orig_frozen is None:
+                if hasattr(sys, "frozen"):
+                    delattr(sys, "frozen")
+            else:
+                sys.frozen = orig_frozen
+            sys.stdout = orig_out
+            sys.stderr = orig_err
+            gui_mod.launch_gui = orig_launch
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

@@ -20,6 +20,12 @@ A lossless, Blender-free binary fixer for **Helldivers 2** mods whose animations
 
 ## Installation
 
+### Option 1: Standalone Windows EXE (No Python Required)
+1. Download `HD2_AnimFixer-v*-win64.zip` from [**Releases**](../../releases).
+2. Extract `HD2_AnimFixer.exe` and double-click it (or drag and drop a mod folder / `.zip` / `*.patch_*` directly onto `HD2_AnimFixer.exe`).
+3. Runtime caches, backups, and updated skeleton snapshots are stored automatically in `%LOCALAPPDATA%\HD2_AnimFixer\`.
+
+### Option 2: Run from Python Source
 1. Install **Python 3.10+** (standard installer with Tkinter enabled on Windows).
 2. Install the single runtime dependency:
    ```bash

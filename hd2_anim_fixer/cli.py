@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import io
 import sys
 from pathlib import Path
 from typing import List, Optional
@@ -67,6 +68,12 @@ def build_parser(lang: str) -> argparse.ArgumentParser:
 
 
 def main(argv: Optional[List[str]] = None) -> int:
+    no_console = sys.stdout is None
+    if sys.stdout is None:
+        sys.stdout = io.StringIO()
+    if sys.stderr is None:
+        sys.stderr = io.StringIO()
+
     raw_argv = list(sys.argv[1:] if argv is None else argv)
     lang = _extract_pre_lang(raw_argv)
     set_default_lang(lang)
@@ -75,7 +82,14 @@ def main(argv: Optional[List[str]] = None) -> int:
     if args.lang != "auto":
         lang = set_default_lang(args.lang)
 
-    if args.gui or (not args.targets and not args.snapshot and not args.rebuild_index):
+    frozen_gui_drop = (
+        getattr(sys, "frozen", False)
+        and no_console
+        and not args.dry_run
+        and not args.snapshot
+        and not args.rebuild_index
+    )
+    if args.gui or frozen_gui_drop or (not args.targets and not args.snapshot and not args.rebuild_index):
         from .gui import launch_gui
         launch_gui(initial_paths=[Path(t) for t in args.targets], game_data=args.game_data, lang=lang)
         return 0
