@@ -20,6 +20,8 @@ from .i18n import detect_system_lang, set_default_lang, tr
 WM_DROPFILES = 0x0233
 WM_COPYGLOBALDATA = 0x0049
 WM_COPYDATA = 0x004A
+WM_NCDESTROY = 0x0082
+MSGFLT_ADD = 1
 MSGFLT_ALLOW = 1
 GWLP_WNDPROC = -4
 GA_ROOT = 2
@@ -38,12 +40,14 @@ def _enable_dpi_awareness() -> None:
 
 
 class _WinDragDropHook:
-    """Pure-stdlib Windows WM_DROPFILES hook for Tkinter windows."""
+    """Pure-stdlib Windows WM_DROPFILES hook for Tkinter windows and child widgets."""
 
-    def __init__(self, widget: tk.Misc, on_drop: Callable[[List[Path]], None]):
+    def __init__(self, widget: tk.Misc, on_drop: Callable[[List[Path]], None], extra_widgets: Optional[List[tk.Misc]] = None):
         self.widget = widget
         self.on_drop = on_drop
+        self.extra_widgets = list(extra_widgets or [])
         self._wndproc_ref = None
+        self._orig_wndprocs: dict[int, int] = {}
         self._orig_wndproc = None
         if os.name == "nt":
             self._install()
@@ -81,26 +85,40 @@ class _WinDragDropHook:
         set_wnd_long.restype = ctypes.c_void_p
 
         try:
+            proc_filter = user32.ChangeWindowMessageFilter
+            proc_filter.argtypes = [wintypes.UINT, wintypes.DWORD]
+            proc_filter.restype = wintypes.BOOL
+        except AttributeError:
+            proc_filter = None
+
+        try:
             change_filter = user32.ChangeWindowMessageFilterEx
             change_filter.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.DWORD, ctypes.c_void_p]
             change_filter.restype = wintypes.BOOL
         except AttributeError:
             change_filter = None
 
-        self.widget.update_idletasks()
-        inner_hwnd = self.widget.winfo_id()
-        top_hwnd = get_ancestor(inner_hwnd, GA_ROOT) or inner_hwnd
+        # Process-wide UIPI allowance so non-elevated Explorer can drop onto elevated processes too.
+        if proc_filter is not None:
+            for msg in (WM_DROPFILES, WM_COPYGLOBALDATA, WM_COPYDATA):
+                try:
+                    proc_filter(msg, MSGFLT_ADD)
+                except Exception:
+                    pass
 
-        for hwnd in {inner_hwnd, top_hwnd}:
-            drag_accept(hwnd, True)
-            if change_filter is not None:
-                for msg in (WM_DROPFILES, WM_COPYGLOBALDATA, WM_COPYDATA):
-                    try:
-                        change_filter(hwnd, msg, MSGFLT_ALLOW, None)
-                    except Exception:
-                        pass
+        self.widget.update_idletasks()
+        inner_hwnd = int(self.widget.winfo_id())
+        top_hwnd = int(get_ancestor(inner_hwnd, GA_ROOT) or inner_hwnd)
+
+        # Collect top frame, inner TkChild client window, and target drop widgets so WM_DROPFILES
+        # is never swallowed by an unhooked child/inner HWND carrying WS_EX_ACCEPTFILES.
+        target_hwnds = []
+        for cand in [top_hwnd, inner_hwnd] + [int(w.winfo_id()) for w in self.extra_widgets]:
+            if cand and cand not in target_hwnds:
+                target_hwnds.append(cand)
 
         def _proc(hwnd, msg, wparam, lparam):
+            hkey = int(hwnd or 0)
             if msg == WM_DROPFILES:
                 hdrop = wintypes.HANDLE(wparam)
                 cnt = drag_query(hdrop, 0xFFFFFFFF, None, 0)
@@ -113,14 +131,32 @@ class _WinDragDropHook:
                         paths.append(Path(buf.value))
                 drag_finish(hdrop)
                 if paths:
-                    self.widget.after(0, lambda ps=paths: self.on_drop(ps))
+                    # Pure Python enqueue only; never call Tkinter/Tcl from inside Win32 WndProc!
+                    self.on_drop(paths)
                 return 0
-            return call_wndproc(self._orig_wndproc, hwnd, msg, wparam, lparam)
+            orig = self._orig_wndprocs.get(hkey)
+            if msg == WM_NCDESTROY and orig:
+                self._orig_wndprocs.pop(hkey, None)
+                set_wnd_long(hwnd, GWLP_WNDPROC, orig)
+                return call_wndproc(orig, hwnd, msg, wparam, lparam)
+            if orig:
+                return call_wndproc(orig, hwnd, msg, wparam, lparam)
+            return 0
 
         self._wndproc_ref = WNDPROC(_proc)
-        self._orig_wndproc = set_wnd_long(
-            top_hwnd, GWLP_WNDPROC, ctypes.cast(self._wndproc_ref, ctypes.c_void_p)
-        )
+        proc_ptr = ctypes.cast(self._wndproc_ref, ctypes.c_void_p)
+        for hwnd in target_hwnds:
+            drag_accept(hwnd, True)
+            if change_filter is not None:
+                for msg in (WM_DROPFILES, WM_COPYGLOBALDATA, WM_COPYDATA):
+                    try:
+                        change_filter(hwnd, msg, MSGFLT_ALLOW, None)
+                    except Exception:
+                        pass
+            orig = set_wnd_long(hwnd, GWLP_WNDPROC, proc_ptr)
+            if orig:
+                self._orig_wndprocs[hwnd] = orig
+        self._orig_wndproc = self._orig_wndprocs.get(top_hwnd) or next(iter(self._orig_wndprocs.values()), None)
 
 
 class AnimFixerGUI:
@@ -151,12 +187,16 @@ class AnimFixerGUI:
 
         self._build_ui()
         self._apply_lang()
-        self._drag_hook = _WinDragDropHook(self.root, self._add_paths)
+        self._drag_hook = _WinDragDropHook(
+            self.root,
+            lambda ps: self.queue.put(("drop", ps)),
+            extra_widgets=[self.frm_targets, self.lbl_drop_hint, self.listbox, self.frm_log, self.log_box],
+        )
 
         if initial_paths:
             self._add_paths(initial_paths)
 
-        self.root.after(100, self._poll_queue)
+        self.root.after(50, self._poll_queue)
 
     def _t(self, key: str, **kwargs) -> str:
         return tr(key, lang=self.lang, **kwargs)
@@ -422,9 +462,11 @@ class AnimFixerGUI:
                 break
             if kind == "log":
                 self._append_log(payload)
+            elif kind == "drop":
+                self._add_paths(payload)
             elif kind == "done":
                 self._set_busy(False, payload)
-        self.root.after(100, self._poll_queue)
+        self.root.after(50, self._poll_queue)
 
     def run(self) -> None:
         self.root.mainloop()

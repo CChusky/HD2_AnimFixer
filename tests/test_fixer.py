@@ -359,12 +359,44 @@ class PortableFixerTests(unittest.TestCase):
         except Exception as exc:
             self.skipTest(f"Tkinter unavailable: {exc}")
         gui = AnimFixerGUI(game_data=self.game_data, lang="en")
-        if os.name == "nt":
-            self.assertIsNotNone(gui._drag_hook._orig_wndproc)
         self.assertIn("Fix", gui.btn_fix.cget("text"))
         gui._toggle_lang()
         self.assertEqual(gui.lang, "zh")
         self.assertIn("修复", gui.btn_fix.cget("text"))
+        if os.name == "nt":
+            self.assertIsNotNone(gui._drag_hook._orig_wndproc)
+            self.assertGreaterEqual(len(gui._drag_hook._orig_wndprocs), 4)
+            import ctypes
+            from ctypes import wintypes
+
+            u32 = ctypes.windll.user32
+            k32 = ctypes.windll.kernel32
+            u32.PostMessageW.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]
+            u32.PostMessageW.restype = wintypes.BOOL
+            k32.GlobalAlloc.argtypes = [wintypes.UINT, ctypes.c_size_t]
+            k32.GlobalAlloc.restype = wintypes.HGLOBAL
+            k32.GlobalLock.argtypes = [wintypes.HGLOBAL]
+            k32.GlobalLock.restype = ctypes.c_void_p
+            k32.GlobalUnlock.argtypes = [wintypes.HGLOBAL]
+
+            def _send_drop(hwnd: int, path: Path) -> None:
+                blob = struct.pack("<Iiiii", 20, 0, 0, 0, 1) + str(path).encode("utf-16le") + b"\x00\x00\x00\x00"
+                hmem = k32.GlobalAlloc(0x0042, len(blob))
+                ptr = k32.GlobalLock(hmem)
+                ctypes.memmove(ptr, blob, len(blob))
+                k32.GlobalUnlock(hmem)
+                u32.PostMessageW(hwnd, 0x0233, hmem, 0)
+
+            d1 = self.td / "drop_dir_1"
+            d2 = self.td / "drop_dir_2"
+            d1.mkdir()
+            d2.mkdir()
+            _send_drop(gui.root.winfo_id(), d1)
+            _send_drop(gui.lbl_drop_hint.winfo_id(), d2)
+            gui.root.after(150, gui.root.destroy)
+            gui.run()
+            self.assertEqual(gui.targets, [d1.resolve(), d2.resolve()])
+            return
         gui.root.after(100, gui.root.destroy)
         gui.run()
 
