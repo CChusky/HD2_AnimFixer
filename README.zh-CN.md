@@ -1,0 +1,66 @@
+# 绝地潜兵2 动画骨骼通用修复器 (HD2_AnimFixer)
+
+[English](README.md) | 简体中文
+
+面向《绝地潜兵2》(Helldivers 2) 的无损动画/状态机修复工具。用于解决官方更新在原版骨架中添加或重排骨骼后（例如玩家第三人称 `cha_avatar` 由 `90` 根扩充到 `91` 根、在索引 `22` 插入 `attach_utility_slot` 并引发大范围骨骼索引重排），旧版本武器换弹、动作、状态机 Mod 在游戏中动作错位的问题。
+
+## 核心特性
+
+- **不依赖 Blender，纯 Python 二进制直读直写**：基于 `Python 3.10+` 与 `lz4` 直接读取当前游戏目录的 `bundles.nxa` / `bundle_database.data` 精简包以及 Mod 补丁 `*.patch_*`。
+- **自动识别动画所属骨架**：遍历本机最新原版状态机与 Unit 引用（`.state_machine → .unit → .bones`），自动判断补丁中每个 `.animation` 对应的目标骨架并缓存索引。
+- **无损迁移关键帧与关联状态机**：原样保留压缩（`type=1/2/3`）和未压缩（`subtype=4/5/6`）关键帧字节，仅更新骨骼数量并重排 `initial_bone_states` 与关键帧骨骼索引：
+  - 完整保留音效触发事件（`type=0, subtype=2`），不破坏换弹音效；
+  - 对新增骨骼自动填入新版原版 `.unit` `TransformInfo` 静息姿势（叠加动画自动填入零增量位姿）；
+  - 同步重映射受影响 `.state_machine` 中的 `BlendMask` 权重数组与 `Ragdoll` 骨骼索引。
+- **内置历史骨架快照 + 姿态自动推断双保障**：
+  - 仓库自带 [bones_history.json](snapshots/bones_history.json)（已收录本次更新前 `cha_avatar` 90 骨骼列表及当前版本全套 706 个原版骨架）；
+  - 当遇到未留存快照的老骨架时，自动通过匈牙利算法对比原版动画初始姿态进行兜底推断，也可通过 `--old-bones` 手动指定旧版 `.bones`。
+- **防误改保护与自动备份**：检测到补丁自带修改版 `.bones` 时默认警告并跳过，避免破坏自定义素体骨架；覆盖文件前自动备份至 `backups/<时间戳>/`，`.zip` 默认生成 `*_fixed.zip`。
+- **中英双语界面 + 双击/拖放操作**：支持命令行 `--lang zh|en` 与图形窗口右上角实时切换语言，支持在 Windows 下直接拖拽文件夹、`.zip`、`.patch_*` 到窗内或 `.bat` 图标上运行。
+
+## 安装依赖
+
+1. 安装 **Python 3.10+**（Windows 安装时请确保包含 Tkinter，官方安装包默认附带）。
+2. 安装唯一外部依赖 `lz4`：
+   ```bash
+   pip install -r requirements.txt
+   ```
+
+## 快速上手
+
+### 图形界面（Windows）
+- 直接**双击** `Launch_HD2_AnimFixer.bat` 打开窗口，或者把 Mod 文件夹 / `.zip` 压缩包 / `*.patch_*` **直接拖到 `.bat` 图标上或拖进打开的窗口中**。
+- 可先点 **「🔍 仅检测状态」** 排查，再点 **「🔧 一键备份并修复」** 执行修复与备份。
+- 每次游戏大版本更新前，建议点一次右上角 **「保存当前游戏骨架快照」**，提前存下当前版本的 `.bones` 顺序。
+
+### 命令行用法
+```bash
+# 仅检测，不修改任何文件
+python hd2_anim_fix.py --check "Mod文件夹或补丁路径"
+
+# 修复文件夹、*.patch_* 单文件或 .zip 压缩包（默认生成 *_fixed.zip）
+python hd2_anim_fix.py "Mod文件夹" "某个动作Mod.zip"
+
+# 保存当前游戏全套原版骨架快照，防范后续大更
+python hd2_anim_fix.py --snapshot
+
+# 切换语言或手动指定游戏 data / 旧版 .bones
+python hd2_anim_fix.py --lang zh --game-data "C:\Program Files (x86)\Steam\steamapps\common\Helldivers 2\data" --old-bones old.bones "mod.patch_0"
+```
+
+## 适用边界说明
+
+- 若 Mod 不仅改了动画，自身还附带替换了旧骨骼数的人物模型 `.unit` 和 `.bones`（例如自定义骨架素体包），仅升级动画会与其自带 `.bones` 产生冲突；工具会给出警告并默认跳过，需在导出工具内合入新骨骼重导。
+- 若 Mod 在状态机里新增了原版完全不存在的自定义动画 ID 且未同包附带状态机映射，无法自动反查目标骨架。
+
+## 运行自动化测试
+
+单元测试完全使用自构造的 Stingray 二进制夹具，无需依赖本地 Helldivers 2 游戏文件即可在 Windows / Linux 上独立运行：
+
+```bash
+python -m unittest discover -s tests -v
+```
+
+## 开源协议
+
+[MIT License](LICENSE)

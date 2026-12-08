@@ -1,0 +1,20 @@
+[build-system]
+requires = ["setuptools>=68.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "hd2-anim-fixer"
+version = "1.1.0"
+description = "Universal animation and state-machine bone-remapping fixer for Helldivers 2 skeleton updates"
+readme = "README.md"
+license = {text = "MIT"}
+requires-python = ">=3.10"
+dependencies = [
+    "lz4>=4.0.0",
+]
+
+[project.scripts]
+hd2-anim-fix = "hd2_anim_fixer.cli:main"
+
+[tool.setuptools.packages.find]
+include = ["hd2_anim_fixer*"]

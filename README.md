@@ -1,0 +1,66 @@
+# Helldivers 2 Animation & Skeleton Fixer (HD2_AnimFixer)
+
+English | [简体中文](README.zh-CN.md)
+
+A lossless, Blender-free binary fixer for **Helldivers 2** mods whose animations break after official game updates add or reorder bones in vanilla skeletons (for example, the update expanding third-person `cha_avatar` from `90` to `91` bones by inserting `attach_utility_slot` at index `22` and re-indexing the hierarchy).
+
+## Features
+
+- **Zero-dependency Stingray binary pipeline**: Directly reads Helldivers 2 `.nxa` slim archives (`bundles.nxa`, `bundle_database.data`, and loose bundles) plus mod `.patch_*` TOC bundles in pure Python + `lz4` — no Blender installation needed.
+- **Automatic skeleton resolution**: Maps every `.animation` and `.state_machine` asset in a mod back to its target vanilla `.bones` via `state_machine -> unit -> bones` links in the installed game files, and caches the game index per build.
+- **Lossless remapping**: Preserves compressed (`type=1/2/3`) and uncompressed (`subtype=4/5/6`) keyframe payloads verbatim while updating bone counts and remapping `initial_bone_states` + keyframe bone indices:
+  - Preserves sound trigger events (`type=0, subtype=2`) untouched.
+  - Inserts vanilla `.unit` `TransformInfo` rest poses for newly added bones (or zero delta poses for additive animations).
+  - Remaps matching `.state_machine` `BlendMask` weight arrays and `Ragdoll` bone indices when a mod edits a skeleton's state machine.
+- **Built-in historical skeleton snapshots + fallback pose alignment**:
+  - Ships `snapshots/bones_history.json` containing the verified pre-update `cha_avatar` (`90` bones) layout and current (`706` vanilla skeletons, including `cha_avatar` `91` bones and `fp_cha_avatar` `47` bones) so future updates can remap automatically.
+  - Falls back to Hungarian minimum-cost pose alignment against vanilla animations when no historical `.bones` snapshot exists, or accepts `--old-bones`.
+- **Safe custom-rig guard & backups**: Detects if a patch also overrides the target `.bones` itself and warns/skips by default to avoid breaking custom-rigged meshes. Backs up overwritten `.patch_*` files to `backups/<timestamp>/` (or emits `*_fixed.zip` for ZIP inputs).
+- **Bilingual CLI & Drag-and-Drop Windows GUI**: Automatically detects Chinese or English locale, with a live `中文 / English` toggle in the GUI and `--lang zh|en` in the CLI.
+
+## Installation
+
+1. Install **Python 3.10+** (standard installer with Tkinter enabled on Windows).
+2. Install the single runtime dependency:
+   ```bash
+   pip install -r requirements.txt
+   ```
+
+## Quick Start
+
+### Graphical Interface (Windows)
+- Double-click `Launch_HD2_AnimFixer.bat`, or drag and drop mod folders / `.zip` archives / `*.patch_*` files directly onto `Launch_HD2_AnimFixer.bat` or into the open window.
+- Click **Check Only** (`仅检测状态`) to inspect without touching files, or **Backup & Fix** (`一键备份并修复`) to repair.
+- Before future major game updates, click **Snapshot Current Skeletons** (`保存当前游戏骨架快照`) once to archive the current vanilla bone layouts.
+
+### Command Line
+```bash
+# Scan only (no files modified)
+python hd2_anim_fix.py --check "path/to/mod_folder"
+
+# Fix folders, individual *.patch_* files, or .zip archives (creates *_fixed.zip by default)
+python hd2_anim_fix.py "path/to/mod_folder" "path/to/mod_archive.zip"
+
+# Snapshot current vanilla skeletons for future game updates
+python hd2_anim_fix.py --snapshot
+
+# Force English or Chinese output, or override game data / old .bones paths
+python hd2_anim_fix.py --lang en --game-data "C:\Program Files (x86)\Steam\steamapps\common\Helldivers 2\data" --old-bones old.bones "mod.patch_0"
+```
+
+## Limitations
+
+- **Modded `.unit` / `.bones` skinning**: If a mod replaces a character mesh and its own `.bones` file with an older skeleton (rather than only replacing weapon/reload `.animation` files), remapping animations alone will mismatch the mod's own `.bones`; those cases are flagged with a warning and skipped unless `--force-custom-bones` is passed.
+- **Unindexed custom animation IDs**: Animations introduced purely under brand-new IDs not referenced by any vanilla or patch-local `.state_machine` cannot have their skeleton inferred automatically.
+
+## Running Tests
+
+The unit test suite is completely self-contained using synthetic Stingray binaries and requires no local Helldivers 2 installation:
+
+```bash
+python -m unittest discover -s tests -v
+```
+
+## License
+
+[MIT](LICENSE)

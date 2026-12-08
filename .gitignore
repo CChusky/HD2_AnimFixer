@@ -1,0 +1,23 @@
+# Python artifacts
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+dist/
+build/
+.eggs/
+.pytest_cache/
+.venv/
+venv/
+
+# Runtime caches and user backups generated locally
+cache/
+backups/
+*.tmp
+*.bak
+
+# IDE / OS junk
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
