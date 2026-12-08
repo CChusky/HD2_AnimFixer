@@ -248,8 +248,9 @@ def process_patch_bytes(
             tr("fix.unresolved_anims", lang=lang, count=len(unresolved_anims), sample=", ".join(unresolved_anims[:5]))
         )
 
-    # Check StateMachines for mismatched BlendMasks or Ragdolls
+    # Check StateMachines for mismatched BlendMasks, Ragdolls, or stale HKIK (unk02) chains
     parsed_sms: List[Tuple[object, StateMachineAsset, Optional[str], Optional[BonesData]]] = []
+    stale_ik_sms: List[Tuple[object, StateMachineAsset, str, BonesData, List[Optional[int]]]] = []
     for rec in sm_recs:
         hx = f"{rec.file_id:016x}"
         try:
@@ -271,11 +272,35 @@ def process_patch_bytes(
                     if (bhx, cnt) not in groups:
                         groups[(bhx, cnt)] = []
                 break
-            if sm_obj.ragdolls and any(k[0] == bhx for k in groups):
+            if (sm_obj.ragdolls or sm_obj.unk02_blob) and any(k[0] == bhx for k in groups):
                 parsed_sms.append((rec, sm_obj, bhx, vb))
                 break
+            # Recover partially-patched SMs (e.g. from older fixer runs before HKIK support)
+            if sm_obj.unk02_blob:
+                if bhx in local_bones and local_bones[bhx].num_bones != vb.num_bones and not force_custom_bones:
+                    continue
+                van_sm = game_index.get_vanilla_sm(hx)
+                if van_sm is not None:
+                    cand_variants: List[BonesData] = []
+                    if old_bones_override is not None and old_bones_override.num_bones != vb.num_bones:
+                        cand_variants.append(old_bones_override)
+                    for v in snapshots.list_all_variants(bhx):
+                        if v.num_bones != vb.num_bones:
+                            cand_variants.append(v)
+                    cand_maps = [
+                        (cv.num_bones, _map_by_hashes_and_names(cv, vb)[0])
+                        for cv in cand_variants
+                    ]
+                    ik_hit = sm_obj.needs_ik_repair(van_sm, cand_maps)
+                    if ik_hit is not None:
+                        old_cnt, ik_map = ik_hit
+                        stale_ik_sms.append((rec, sm_obj, bhx, vb, ik_map))
+                        report.details.append(
+                            tr("fix.sm_ik_detail", lang=lang, sm_id=hx, old_cnt=old_cnt, new_cnt=vb.num_bones)
+                        )
+                        break
 
-    if not groups:
+    if not groups and not stale_ik_sms:
         report.status = "WARNING" if report.warnings else "OK"
         report.details.append(tr("fix.all_matched", lang=lang, anims=len(anim_recs), sms=len(sm_recs)))
         return report, None
@@ -352,7 +377,7 @@ def process_patch_bytes(
             tr("fix.skeleton_detail", lang=lang, bhx=bhx, old_cnt=old_cnt, new_cnt=van_b.num_bones, how=how)
         )
 
-    if not group_mappings:
+    if not group_mappings and not stale_ik_sms:
         report.status = "WARNING" if report.warnings else "OK"
         return report, None
 
@@ -360,7 +385,11 @@ def process_patch_bytes(
         need_anim = sum(len(items) for gk, items in groups.items() if gk in group_mappings)
         report.status = "NEEDS_FIX"
         report.fixed_anims = need_anim
-        report.fixed_sms = sum(1 for _, sm, bhx, _ in parsed_sms if any((bhx, len(w)) in group_mappings for w in sm.blend_masks))
+        report.fixed_sms = len(stale_ik_sms) + sum(
+            1
+            for _, sm, bhx, _ in parsed_sms
+            if any(k[0] == bhx for k in group_mappings)
+        )
         return report, None
 
     # Perform in-place remapping on records
@@ -421,6 +450,23 @@ def process_patch_bytes(
                 rec.payload = new_blob
                 rec.size = len(new_blob)
                 fixed_sm_count += 1
+
+    for rec, sm_obj, bhx, target_bones, ik_map in stale_ik_sms:
+        van_sm = game_index.get_vanilla_sm(f"{rec.file_id:016x}")
+        changed = sm_obj.remap_bones(
+            ik_map,
+            target_bones.num_bones,
+            vanilla_sm=van_sm,
+            remap_blend_masks=False,
+            remap_ragdolls=False,
+            remap_ik=True,
+        )
+        if changed:
+            new_blob = sm_obj.to_bytes()
+            StateMachineAsset(new_blob)
+            rec.payload = new_blob
+            rec.size = len(new_blob)
+            fixed_sm_count += 1
 
     out_bytes = patch.to_bytes()
     # Full TOC round-trip sanity check

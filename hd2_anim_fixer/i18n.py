@@ -126,6 +126,10 @@ STRINGS: Dict[str, Dict[str, str]] = {
         "zh": "骨架 {bhx}: {old_cnt} → {new_cnt} 骨骼 [{how}]",
         "en": "Skeleton {bhx}: {old_cnt} -> {new_cnt} bones [{how}]",
     },
+    "fix.sm_ik_detail": {
+        "zh": "状态机 {sm_id}: 检测到未更新的 IK 骨骼链 (unk02 HKIK)，将按 {old_cnt} → {new_cnt} 快照修复",
+        "en": "StateMachine {sm_id}: detected stale IK bone indices (unk02 HKIK); repairing via {old_cnt} -> {new_cnt} snapshot",
+    },
     "fix.zip_empty": {
         "zh": "压缩包内不包含 *.patch_* 文件。",
         "en": "Archive contains no *.patch_* files.",
@@ -169,7 +173,7 @@ STRINGS: Dict[str, Dict[str, str]] = {
     "cli.output_line": {"zh": "  > 输出文件: {p}", "en": "  > Output written: {p}"},
 
     # GUI
-    "gui.title": {"zh": "Helldivers 2 动画骨骼通用修复器 v1.1", "en": "Helldivers 2 Animation Skeleton Fixer v1.1"},
+    "gui.title": {"zh": "Helldivers 2 动画骨骼通用修复器 v1.1.1", "en": "Helldivers 2 Animation Skeleton Fixer v1.1.1"},
     "gui.lang_btn": {"zh": "语言: 中文 (切换 English)", "en": "Language: English (Switch 中文)"},
     "gui.sec.game": {"zh": "1. 游戏本体 data 目录（自动读取最新原版骨骼）", "en": "1. Game `data` Folder (Auto-loads current vanilla skeletons)"},
     "gui.btn.browse": {"zh": "浏览...", "en": "Browse..."},

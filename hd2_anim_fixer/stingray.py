@@ -375,13 +375,104 @@ class StateMachineAsset:
                 bidx = struct.unpack_from("<I", raw, ro)[0]
                 self.ragdolls.append((bidx, raw[ro + 4 : ro + 56]))
 
+    @staticmethod
+    def _parse_unk02_ik_entries(blob: bytes) -> List[Tuple[int, int, int, int, List[int]]]:
+        """Parse unk02 HKIK entries as (chunk_start, ik_type, name_hash, [slot_abs_offsets], [bone_indices])."""
+        if len(blob) < 4:
+            return []
+        cnt = struct.unpack_from("<I", blob, 0)[0]
+        if cnt == 0 or 4 + 4 * cnt > len(blob):
+            return []
+        offs = struct.unpack_from(f"<{cnt}I", blob, 4)
+        out: List[Tuple[int, int, int, int, List[int]]] = []
+        prev = 4 + 4 * cnt
+        for i, st in enumerate(offs):
+            en = offs[i + 1] if i + 1 < cnt else len(blob)
+            if st < prev or st > en or en > len(blob):
+                return []
+            prev = en
+            chunk = blob[st:en]
+            if len(chunk) < 0x18:
+                continue
+            ik_type, ver, name_hash, tag = struct.unpack_from("<4I", chunk, 0)
+            if ver != 2 or tag != 5:
+                continue
+            if ik_type == 0:
+                rel_slots = (0x12, 0x14, 0x16)
+            elif ik_type == 1:
+                rel_slots = (0x10, 0x12, 0x14, 0x16)
+            else:
+                continue
+            abs_offs = [st + r for r in rel_slots]
+            bones = [struct.unpack_from("<h", blob, ao)[0] for ao in abs_offs]
+            out.append((st, ik_type, name_hash, abs_offs, bones))
+        return out
+
+    def needs_ik_repair(
+        self,
+        vanilla_sm: Optional["StateMachineAsset"],
+        candidates: Sequence[Tuple[int, List[Optional[int]]]],
+    ) -> Optional[Tuple[int, List[Optional[int]]]]:
+        """Detect stale pre-update bone indices in unk02 HKIK chains when BlendMasks were already updated."""
+        if vanilla_sm is None or not self.unk02_blob or not vanilla_sm.unk02_blob:
+            return None
+        mod_entries = self._parse_unk02_ik_entries(self.unk02_blob)
+        van_entries = self._parse_unk02_ik_entries(vanilla_sm.unk02_blob)
+        if not mod_entries or not van_entries:
+            return None
+        van_by_key: Dict[Tuple[int, int], List[int]] = {
+            (ik_t, nh): bones for _, ik_t, nh, _, bones in van_entries
+        }
+        comparable = [
+            (bones, van_by_key[(ik_t, nh)])
+            for _, ik_t, nh, _, bones in mod_entries
+            if (ik_t, nh) in van_by_key
+        ]
+        if not comparable:
+            return None
+        direct_matches = sum(1 for mb, vb in comparable if mb == vb)
+        if direct_matches == len(comparable):
+            return None
+
+        best_score = direct_matches
+        best_cand: Optional[Tuple[int, List[Optional[int]]]] = None
+        for old_cnt, mapping in candidates:
+            mapped_matches = 0
+            valid = True
+            for mb, vb in comparable:
+                remapped: List[int] = []
+                for b in mb:
+                    if b < 0:
+                        remapped.append(b)
+                    elif 0 <= b < len(mapping):
+                        nb = mapping[b]
+                        if nb is None:
+                            valid = False
+                            break
+                        remapped.append(nb)
+                    else:
+                        valid = False
+                        break
+                if not valid:
+                    break
+                if remapped == vb:
+                    mapped_matches += 1
+            if valid and mapped_matches > best_score:
+                best_score = mapped_matches
+                best_cand = (old_cnt, mapping)
+        return best_cand
+
     def remap_bones(
         self,
         old_to_new: Sequence[Optional[int]],
         new_bone_count: int,
         vanilla_sm: Optional["StateMachineAsset"] = None,
+        *,
+        remap_blend_masks: bool = True,
+        remap_ragdolls: bool = True,
+        remap_ik: bool = True,
     ) -> int:
-        """Remap matching BlendMasks and Ragdolls. Returns number of remapped BlendMasks/Ragdolls."""
+        """Remap matching BlendMasks, Ragdolls, and HKIK (unk02) chains. Returns change count."""
         changes = 0
         old_n = len(old_to_new)
         new_to_old: Dict[int, int] = {}
@@ -389,38 +480,57 @@ class StateMachineAsset:
             if ni is not None:
                 new_to_old[ni] = oi
 
-        for mi, weights in enumerate(self.blend_masks):
-            if len(weights) != old_n:
-                continue
-            remapped = []
-            van_w = (
-                vanilla_sm.blend_masks[mi]
-                if (vanilla_sm is not None and mi < len(vanilla_sm.blend_masks) and len(vanilla_sm.blend_masks[mi]) == new_bone_count)
-                else None
-            )
-            for ni in range(new_bone_count):
-                if ni in new_to_old:
-                    remapped.append(weights[new_to_old[ni]])
-                elif van_w is not None:
-                    remapped.append(van_w[ni])
-                else:
-                    remapped.append(0.0)
-            self.blend_masks[mi] = remapped
-            changes += 1
+        if remap_blend_masks:
+            for mi, weights in enumerate(self.blend_masks):
+                if len(weights) != old_n:
+                    continue
+                remapped = []
+                van_w = (
+                    vanilla_sm.blend_masks[mi]
+                    if (vanilla_sm is not None and mi < len(vanilla_sm.blend_masks) and len(vanilla_sm.blend_masks[mi]) == new_bone_count)
+                    else None
+                )
+                for ni in range(new_bone_count):
+                    if ni in new_to_old:
+                        remapped.append(weights[new_to_old[ni]])
+                    elif van_w is not None:
+                        remapped.append(van_w[ni])
+                    else:
+                        remapped.append(0.0)
+                self.blend_masks[mi] = remapped
+                changes += 1
 
-        new_ragdolls: List[Tuple[int, bytes]] = []
-        for bidx, rest in self.ragdolls:
-            if 0 <= bidx < old_n:
-                nb = old_to_new[bidx]
-                if nb is not None:
-                    if nb != bidx:
+        if remap_ragdolls:
+            new_ragdolls: List[Tuple[int, bytes]] = []
+            for bidx, rest in self.ragdolls:
+                if 0 <= bidx < old_n:
+                    nb = old_to_new[bidx]
+                    if nb is not None:
+                        if nb != bidx:
+                            changes += 1
+                        new_ragdolls.append((nb, rest))
+                    else:
                         changes += 1
-                    new_ragdolls.append((nb, rest))
                 else:
-                    changes += 1
-            else:
-                new_ragdolls.append((bidx, rest))
-        self.ragdolls = new_ragdolls
+                    new_ragdolls.append((bidx, rest))
+            self.ragdolls = new_ragdolls
+
+        if remap_ik and self.unk02_blob:
+            ik_entries = self._parse_unk02_ik_entries(self.unk02_blob)
+            if ik_entries:
+                buf = bytearray(self.unk02_blob)
+                ik_changed = False
+                for _, _, _, abs_offs, bones in ik_entries:
+                    for ao, bidx in zip(abs_offs, bones):
+                        if 0 <= bidx < old_n:
+                            nb = old_to_new[bidx]
+                            if nb is not None and nb != bidx:
+                                struct.pack_into("<h", buf, ao, nb)
+                                ik_changed = True
+                                changes += 1
+                if ik_changed:
+                    self.unk02_blob = bytes(buf)
+
         return changes
 
     def to_bytes(self) -> bytes:

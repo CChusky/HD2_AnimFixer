@@ -371,6 +371,14 @@ class BoneSnapshotStore:
             out.append(BonesData(item["hashes"], item["names"], [len(item["names"])], [0.0]))
         return out
 
+    def list_all_variants(self, bones_id_hex: str) -> List[BonesData]:
+        skel_map = self.data.get("skeletons", {}).get(bones_id_hex, {})
+        out: List[BonesData] = []
+        for cnt_str in sorted(skel_map.keys(), key=lambda x: int(x) if x.isdigit() else 0):
+            for item in skel_map.get(cnt_str, []):
+                out.append(BonesData(item["hashes"], item["names"], [len(item["names"])], [0.0]))
+        return out
+
     def snapshot_from_game(self, game_index: GameIndex, tag: str = "") -> Tuple[int, int]:
         added = 0
         total = 0

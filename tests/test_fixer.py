@@ -86,7 +86,29 @@ def _build_unit_blob(bones_id: int, sm_id: int, names: List[str], poses: Dict[st
     return bytes(buf)
 
 
-def _build_sm_blob(anim_ids: List[int], bone_weights: List[float], ragdoll_bones: List[int]) -> bytes:
+def _build_hkik_blob(type0_bones: Tuple[int, int, int, int], type1_bones: Tuple[int, int, int, int]) -> bytes:
+    """Build realistic Stingray unk02 HKIK blob containing one type=0 (140B) and one type=1 (92B) entry."""
+    c0 = bytearray(140)
+    struct.pack_into("<4I", c0, 0, 0, 2, 0x60A87DCE, 5)
+    struct.pack_into("<4h", c0, 0x10, *type0_bones)
+    struct.pack_into("<I", c0, 136, 0x4B494B48)
+
+    c1 = bytearray(92)
+    struct.pack_into("<4I", c1, 0, 1, 2, 0x0C92A44D, 5)
+    struct.pack_into("<6h", c1, 0x10, type1_bones[0], type1_bones[1], type1_bones[2], type1_bones[3], -1, 3)
+    struct.pack_into("<I", c1, 88, 0x4B494B48)
+
+    off0 = 12
+    off1 = off0 + len(c0)
+    return struct.pack("<3I", 2, off0, off1) + bytes(c0) + bytes(c1)
+
+
+def _build_sm_blob(
+    anim_ids: List[int],
+    bone_weights: List[float],
+    ragdoll_bones: List[int],
+    unk02_blob: Optional[bytes] = None,
+) -> bytes:
     # Minimal valid StateMachine blob matching StingrayStateMachine layout
     hdr = [0] * 20
     hdr[1] = 1  # layer_count
@@ -114,6 +136,13 @@ def _build_sm_blob(anim_ids: List[int], bone_weights: List[float], ragdoll_bones
     buf.extend(struct.pack(f"<I{len(bone_weights)}f", len(bone_weights), *bone_weights))
     while len(buf) % 8 != 0:
         buf.append(0)
+
+    if unk02_blob:
+        hdr[13] = len(unk02_blob)
+        hdr[14] = len(buf)
+        buf.extend(unk02_blob)
+        while len(buf) % 8 != 0:
+            buf.append(0)
 
     # Ragdolls
     hdr[17] = len(ragdoll_bones)
@@ -179,7 +208,16 @@ def _create_fake_game_dir(root: Path) -> Path:
         [
             (FAKE_UNIT_ID, UNIT_TYPE, _build_unit_blob(FAKE_BONES_ID, FAKE_SM_ID, NEW_NAMES, new_poses)),
             (FAKE_BONES_ID, BONES_TYPE, _build_bones_blob(NEW_NAMES)),
-            (FAKE_SM_ID, SM_TYPE, _build_sm_blob([FAKE_ANIM_NORM_ID, FAKE_ANIM_ADD_ID], [1.0, 0.5, 0.0, 1.0, 1.0, 0.2], [1, 2])),
+            (
+                FAKE_SM_ID,
+                SM_TYPE,
+                _build_sm_blob(
+                    [FAKE_ANIM_NORM_ID, FAKE_ANIM_ADD_ID],
+                    [1.0, 0.5, 0.0, 1.0, 1.0, 0.2],
+                    [1, 4],
+                    unk02_blob=_build_hkik_blob((4, 1, 4, 5), (3, 4, 5, -1)),
+                ),
+            ),
             (FAKE_ANIM_NORM_ID, ANIM_TYPE, _build_anim_blob(NEW_NAMES, new_poses, [("l_arm", 0.5, [0.3, 1.4, 0.2])], [(0xABCDEF01, 0.25)])),
             (FAKE_ANIM_ADD_ID, ANIM_TYPE, _build_anim_blob(NEW_NAMES, new_poses, [("r_arm", 0.2, [0.1, 0.0, 0.0])], additive=True)),
         ]
@@ -361,6 +399,53 @@ class PortableFixerTests(unittest.TestCase):
             sys.stdout = orig_out
             sys.stderr = orig_err
             gui_mod.launch_gui = orig_launch
+
+    def test_sm_hkik_and_stale_ik_repair(self) -> None:
+        # 1. Fresh pre-update SM with old IK chains (l_arm=2, r_arm=3, head=4) + var_idx=4 in type0
+        new_poses = dict(OLD_POSES)
+        new_poses["utility_slot"] = NEW_EXTRA_POSE
+        # var_idx=4 must NOT be treated as head(4) in type=0! Bones at 0x12..0x16 are (pelvis=1, l_arm=2, head=4) -> (1, 4, 5)
+        old_hkik = _build_hkik_blob((4, 1, 2, 4), (3, 2, 4, -1))
+        fresh_old_sm = _build_sm_blob([FAKE_ANIM_NORM_ID, FAKE_ANIM_ADD_ID], [1.0, 0.5, 1.0, 1.0, 0.2], [1, 2], unk02_blob=old_hkik)
+        fresh_patch = _pack_patch([(FAKE_SM_ID, SM_TYPE, fresh_old_sm), (FAKE_ANIM_NORM_ID, ANIM_TYPE, self.old_norm_anim)])
+
+        rep, fixed_bytes = process_patch_bytes(fresh_patch, "fresh_ik", self.gi, self.snaps, dry_run=False, lang="en")
+        self.assertEqual(rep.status, "FIXED")
+        self.assertEqual(rep.fixed_sms, 1)
+        pa = PatchArchive.from_bytes(fixed_bytes)
+        sm_fixed = StateMachineAsset(pa.records[0].payload)
+        self.assertEqual([r[0] for r in sm_fixed.ragdolls], [1, 4])
+        parsed_ik = StateMachineAsset._parse_unk02_ik_entries(sm_fixed.unk02_blob)
+        self.assertEqual(parsed_ik[0][4], [1, 4, 5])
+        # Verify var_idx (0x10) stayed 4!
+        self.assertEqual(struct.unpack_from("<h", sm_fixed.unk02_blob, parsed_ik[0][0] + 0x10)[0], 4)
+        self.assertEqual(parsed_ik[1][4], [3, 4, 5, -1])
+
+        # 2. Simulate partially-patched v1.1.0 SM: BlendMasks=6, Ragdolls=[1,4] ALREADY updated, ONLY unk02 HKIK is stale!
+        stale_sm = _build_sm_blob([FAKE_ANIM_NORM_ID, FAKE_ANIM_ADD_ID], [1.0, 0.5, 0.0, 1.0, 1.0, 0.2], [1, 4], unk02_blob=old_hkik)
+        new_anim = _build_anim_blob(NEW_NAMES, new_poses, [("l_arm", 0.5, [0.3, 1.4, 0.2])])
+        stale_patch = _pack_patch([(FAKE_SM_ID, SM_TYPE, stale_sm), (FAKE_ANIM_NORM_ID, ANIM_TYPE, new_anim)])
+
+        chk_rep, chk_bytes = process_patch_bytes(stale_patch, "stale_ik", self.gi, self.snaps, dry_run=True, lang="en")
+        self.assertEqual(chk_rep.status, "NEEDS_FIX")
+        self.assertEqual(chk_rep.fixed_sms, 1)
+        self.assertIsNone(chk_bytes)
+
+        fix_rep, healed_bytes = process_patch_bytes(stale_patch, "stale_ik", self.gi, self.snaps, dry_run=False, lang="en")
+        self.assertEqual(fix_rep.status, "FIXED")
+        self.assertEqual(fix_rep.fixed_sms, 1)
+        pa2 = PatchArchive.from_bytes(healed_bytes)
+        sm_healed = StateMachineAsset(pa2.records[0].payload)
+        # Ragdolls must NOT be double-remapped! Still [1, 4], NOT [1, 5]!
+        self.assertEqual([r[0] for r in sm_healed.ragdolls], [1, 4])
+        parsed_healed_ik = StateMachineAsset._parse_unk02_ik_entries(sm_healed.unk02_blob)
+        self.assertEqual(parsed_healed_ik[0][4], [1, 4, 5])
+        self.assertEqual(parsed_healed_ik[1][4], [3, 4, 5, -1])
+
+        # 3. Third pass must be strictly idempotent (OK)
+        ok_rep, ok_bytes = process_patch_bytes(healed_bytes, "healed_ik", self.gi, self.snaps, dry_run=True, lang="en")
+        self.assertEqual(ok_rep.status, "OK")
+        self.assertIsNone(ok_bytes)
 
 
 if __name__ == "__main__":
