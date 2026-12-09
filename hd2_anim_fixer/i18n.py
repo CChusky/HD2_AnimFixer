@@ -217,7 +217,7 @@ STRINGS: Dict[str, Dict[str, str]] = {
     "cli.output_line": {"zh": "  > 输出文件: {p}", "en": "  > Output written: {p}"},
 
     # GUI
-    "gui.title": {"zh": "Helldivers 2 动画/模型骨骼通用修复器 v1.2.0", "en": "Helldivers 2 Animation & Unit Skeleton Fixer v1.2.0"},
+    "gui.title": {"zh": "Helldivers 2 动画/模型骨骼通用修复器 v1.3.0", "en": "Helldivers 2 Animation & Unit Skeleton Fixer v1.3.0"},
     "gui.lang_btn": {"zh": "语言: 中文 (切换 English)", "en": "Language: English (Switch 中文)"},
     "gui.sec.mode": {"zh": "0. 转换模式", "en": "0. Conversion Mode"},
     "gui.mode_dir.forward": {

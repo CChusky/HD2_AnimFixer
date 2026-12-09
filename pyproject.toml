@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "hd2-anim-fixer"
-version = "1.2.0"
+version = "1.3.0"
 description = "Universal animation, state-machine, and unit skeleton/origin fixer for Helldivers 2 updates"
 readme = "README.md"
 license = {text = "All Rights Reserved - Non-Commercial Use Only with Attribution (see LICENSE)"}
