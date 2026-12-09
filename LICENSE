@@ -1,21 +1,96 @@
-MIT License
+HD2_AnimFixer Source-Available & Non-Commercial Attribution License
+Copyright (c) 2026 CCHusky and Aiser. All Rights Reserved.
 
-Copyright (c) 2026 HD2_AnimFixer Contributors
+This Software (including its source code, scripts, documentation, bundled skeleton
+snapshots, and compiled binaries such as HD2_AnimFixer.exe) is NOT open-source
+software under an OSI-approved license. Except for the limited rights expressly
+granted below, CCHusky and Aiser ("the Copyright Holders") retain all rights,
+title, and interest in and to the Software.
 
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
+1. Permitted Use
+Subject to strict compliance with all terms of this License, you are granted a
+revocable, non-exclusive, non-transferable, royalty-free limited license to:
+  a) Download, install, and run the Software solely for personal, educational,
+     or non-commercial purposes (e.g., checking or repairing game mods for
+     personal gameplay or free community sharing).
+  b) Read the source code and make modifications strictly for your own private,
+     personal use without external distribution.
+  c) Share links to the official repository or redistribute exact, unmodified
+     copies of the Software completely free of charge, provided this LICENSE
+     file and all copyright/attribution notices remain intact.
 
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
+2. Mandatory Attribution
+Whenever you use, redistribute unmodified copies of, or publicly reference the
+Software (including crediting the tool for repaired mods, tutorials, videos, or
+mod descriptions), you MUST give clear and visible attribution to:
+  - Authors: CCHusky and Aiser
+  - Source:  https://github.com/CChusky/HD2_AnimFixer
+You must keep all copyright, author, and license notices intact, and you may not
+imply that the Copyright Holders endorse you or your mod/package.
 
+3. Prohibitions (Reserved Rights)
+Without prior express written permission from CCHusky and Aiser, you MAY NOT:
+  a) Commercial Use: Use, bundle, distribute, sell, rent, sublicense, or offer
+     the Software (in whole or in part) or repair services built on it for any
+     direct or indirect commercial gain, including paid mod packs, paywalled
+     downloads, ad-gated repacks, or commercial software suites.
+  b) Derivative Redistribution / Rebranding: Publish, upload, host, or distribute
+     modified versions, public forks intended for redistribution, rebranded
+     builds, or derivative tools based on this Software.
+  c) Notice Removal: Remove, obscure, or alter any copyright statement, author
+     attribution (CCHusky and Aiser), or this LICENSE file.
+
+4. Third-Party Components
+Certain third-party runtime dependencies bundled with releases (such as lz4) remain
+subject to their own respective licenses.
+
+5. Termination
+Any failure to comply with the terms of this License immediately and automatically
+terminates your granted rights without further notice.
+
+6. Disclaimer of Warranty & Limitation of Liability
 THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS
+FOR A PARTICULAR PURPOSE, AND NONINFRINGEMENT. IN NO EVENT SHALL CCHUSKY, AISER,
+OR ANY COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES, GAME FILE LOSS, OR
+OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT, OR OTHERWISE, ARISING
+FROM, OUT OF, OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
+THE SOFTWARE.
+
+================================================================================
+[中文参考译文 — 以上英文条款具有正式效力，以下中文说明供对照阅读]
+
+《HD2_AnimFixer 版权保留与非商业署名使用许可》
+版权所有 (c) 2026 CCHusky 和 Aiser。保留所有权利 (All Rights Reserved)。
+
+本软件（包括源码、脚本、文档、内置骨架快照及 HD2_AnimFixer.exe 等编译产物）
+并非 OSI 开源软件。除下文明确授予的有限许可外，版权所有人 CCHusky 和 Aiser
+保留对本软件的全部著作权及其他所有权利。
+
+一、允许的使用范围
+在严格遵守本许可全部条款的前提下，允许您免费、非排他、不可转让地：
+  1. 仅限个人学习、非商业研究或非商业用途下载并运行本软件（例如在个人游玩或
+     免费分享 Mod 时检查、修复模型与动画补丁）。
+  2. 阅读源码并在本地仅限您个人私下测试修改（不得对外传播修改版）。
+  3. 在不收取任何费用、且完整保留本 LICENSE 与版权声明的前提下，转发官方发布
+     链接或原样分发未作任何修改的原始程序/压缩包。
+
+二、必须署名（强制要求）
+凡是使用、原样转载或公开引用本软件（包括说明某 Mod 使用本工具修复、制作教程
+视频、整合介绍或分发原始压缩包），都必须明确注明原作者署名及来源链接：
+  - 作者 / 版权所有：CCHusky 和 Aiser
+  - 原始仓库：https://github.com/CChusky/HD2_AnimFixer
+不得删改版权标识，亦不得暗示原作者为您个人或第三方整合包背书。
+
+三、禁止行为（保留的专有权利）
+未经 CCHusky 和 Aiser 事先明确书面授权，严格禁止：
+  1. 任何商业用途：禁止将本软件或其修复服务用于任何直接或间接盈利行为（包括
+     打包进收费 Mod 整合包、付费代修、付费网盘引流、强制广告收费下载等）。
+  2. 公开发布修改版或衍生工具：禁止上传、分发、托管本软件的二改版、换皮重打
+     包程序或基于本仓库源码/核心逻辑公开发布的衍生工具。
+  3. 移除署名或协议：禁止删除、隐藏或篡改作者署名（CCHusky、Aiser）及本许可。
+
+四、第三方依赖与免责声明
+发行版中打包的第三方依赖（如 lz4）仍受其各自原有协议约束。任何违反本许可的
+行为将导致授权自动终止。本软件按“现状 (AS IS)”提供，不附带任何明示或暗示
+担保；使用本软件导致的任何文件损坏或损失风险由使用者自行承担。

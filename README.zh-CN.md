@@ -70,6 +70,11 @@ python hd2_anim_fix.py --lang zh --game-data "C:\Program Files (x86)\Steam\steam
 python -m unittest discover -s tests -v
 ```
 
-## 开源协议
+## 版权与使用许可
 
-[MIT License](LICENSE)
+**版权所有 — 仅限非商业使用，且必须署名**（详见 [LICENSE](LICENSE)）
+
+- 版权所有 © 2026 **CCHusky** & **Aiser**（All Rights Reserved）。
+- 允许个人玩家及 Mod 作者免费用于非商业用途（自用、教学或修复免费分享的 Mod），允许在保留全部版权文件的前提下免费转发未修改的官方原版。
+- **必须署名**：引用、推荐、制作视频教程或原样转载时，必须清晰署名 **CCHusky 和 Aiser** 并附带原仓库链接。
+- **未经书面授权禁止商用与禁止公开发布二改/衍生版本**（不得打包进付费整合包、收费代修服务或擅自修改重分发）。

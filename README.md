@@ -72,4 +72,9 @@ python -m unittest discover -s tests -v
 
 ## License
 
-[MIT](LICENSE)
+**All Rights Reserved — Non-Commercial Use Only with Attribution** ([LICENSE](LICENSE))
+
+- Copyright © 2026 **CCHusky** and **Aiser**.
+- Free for personal, educational, and non-commercial mod fixing; unmodified copies may be shared free of charge with full copyright notice intact.
+- **Attribution required**: Credit **CCHusky and Aiser** and link to this repository when referencing or redistributing unmodified copies.
+- **No commercial use & no public derivative redistribution** without prior written permission.

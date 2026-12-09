@@ -7,7 +7,8 @@ name = "hd2-anim-fixer"
 version = "1.2.0"
 description = "Universal animation, state-machine, and unit skeleton/origin fixer for Helldivers 2 updates"
 readme = "README.md"
-license = {text = "MIT"}
+license = {text = "All Rights Reserved - Non-Commercial Use Only with Attribution (see LICENSE)"}
+authors = [{name = "CCHusky"}, {name = "Aiser"}]
 requires-python = ">=3.10"
 dependencies = [
     "lz4>=4.0.0",
