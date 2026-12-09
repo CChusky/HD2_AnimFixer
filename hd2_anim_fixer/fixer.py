@@ -148,6 +148,34 @@ def _choose_best_snapshot(
     return best_v, best_map
 
 
+def _resolve_reverse_target(
+    bhx: str,
+    vb: BonesData,
+    snapshots: BoneSnapshotStore,
+    old_bones_override: Optional[BonesData],
+) -> Optional[Tuple[BonesData, str, List[Optional[int]], int, int]]:
+    """Resolve historical target skeleton for reverse downgrade (current vb -> target legacy skeleton)."""
+    if old_bones_override is not None and old_bones_override.num_bones != vb.num_bones:
+        mp, matched, removed = _map_by_hashes_and_names(vb, old_bones_override)
+        min_req = max(1, int(0.70 * min(vb.num_bones, old_bones_override.num_bones)))
+        if matched >= min_req:
+            return old_bones_override, "override", mp, matched, removed
+
+    variants = snapshots.find_reverse_target_variants(bhx, vb.num_bones)
+    if not variants:
+        return None
+    best = None
+    best_score = (-1, -1, -1)
+    for cand in variants:
+        mp, matched, removed = _map_by_hashes_and_names(vb, cand)
+        is_smaller = 1 if cand.num_bones < vb.num_bones else 0
+        score = (is_smaller, matched, -abs(vb.num_bones - cand.num_bones))
+        if score > best_score:
+            best_score = score
+            best = (cand, "snapshot", mp, matched, removed)
+    return best
+
+
 def process_patch_bytes(
     raw_bytes: bytes,
     source_label: str,
@@ -160,6 +188,7 @@ def process_patch_bytes(
     allow_low_confidence: bool = False,
     fix_units: bool = True,
     fix_origins: bool = True,
+    reverse: bool = False,
     lang: Optional[str] = None,
 ) -> Tuple[PatchFixReport, Optional[bytes]]:
     """Inspect or repair an in-memory .patch_* buffer (without companion .gpu_resources)."""
@@ -175,6 +204,7 @@ def process_patch_bytes(
         allow_low_confidence=allow_low_confidence,
         fix_units=fix_units,
         fix_origins=fix_origins,
+        reverse=reverse,
         lang=lang,
     )
     return rep, out_patch
@@ -193,6 +223,7 @@ def process_patch_bundle(
     allow_low_confidence: bool = False,
     fix_units: bool = True,
     fix_origins: bool = True,
+    reverse: bool = False,
     lang: Optional[str] = None,
 ) -> Tuple[PatchFixReport, Optional[bytes], Optional[bytes]]:
     """Inspect or repair an in-memory .patch_* + optional .gpu_resources bundle."""
@@ -268,23 +299,43 @@ def process_patch_bundle(
             parsed_anims.append((rec, anim, None, None))
             continue
 
-        # Pick skeleton: prefer one whose current vanilla bone count differs OR matches only one candidate
+        # Pick skeleton candidate suited to conversion direction
         chosen_bhx = None
         chosen_van_bones = None
-        for bhx in cands:
-            vb = game_index.get_bones(bhx)
-            if vb is not None:
-                if vb.num_bones != anim.bone_count:
-                    chosen_bhx = bhx
-                    chosen_van_bones = vb
-                    break
-                if chosen_bhx is None:
-                    chosen_bhx = bhx
-                    chosen_van_bones = vb
+        if reverse:
+            for bhx in cands:
+                vb = game_index.get_bones(bhx)
+                if vb is not None:
+                    if vb.num_bones == anim.bone_count and _resolve_reverse_target(bhx, vb, snapshots, old_bones_override) is not None:
+                        chosen_bhx = bhx
+                        chosen_van_bones = vb
+                        break
+                    if chosen_bhx is None:
+                        chosen_bhx = bhx
+                        chosen_van_bones = vb
+            parsed_anims.append((rec, anim, chosen_bhx, chosen_van_bones))
+            if (
+                chosen_bhx
+                and chosen_van_bones
+                and anim.bone_count == chosen_van_bones.num_bones
+                and _resolve_reverse_target(chosen_bhx, chosen_van_bones, snapshots, old_bones_override) is not None
+            ):
+                groups.setdefault((chosen_bhx, anim.bone_count), []).append((rec, anim))
+        else:
+            for bhx in cands:
+                vb = game_index.get_bones(bhx)
+                if vb is not None:
+                    if vb.num_bones != anim.bone_count:
+                        chosen_bhx = bhx
+                        chosen_van_bones = vb
+                        break
+                    if chosen_bhx is None:
+                        chosen_bhx = bhx
+                        chosen_van_bones = vb
 
-        parsed_anims.append((rec, anim, chosen_bhx, chosen_van_bones))
-        if chosen_bhx and chosen_van_bones and anim.bone_count != chosen_van_bones.num_bones:
-            groups.setdefault((chosen_bhx, anim.bone_count), []).append((rec, anim))
+            parsed_anims.append((rec, anim, chosen_bhx, chosen_van_bones))
+            if chosen_bhx and chosen_van_bones and anim.bone_count != chosen_van_bones.num_bones:
+                groups.setdefault((chosen_bhx, anim.bone_count), []).append((rec, anim))
 
     if unresolved_anims:
         report.warnings.append(
@@ -308,43 +359,81 @@ def process_patch_bundle(
             if not vb:
                 continue
             bm_counts = {len(w) for w in sm_obj.blend_masks if len(w) > 0}
-            mismatched = [cnt for cnt in bm_counts if cnt != vb.num_bones]
-            if mismatched:
-                parsed_sms.append((rec, sm_obj, bhx, vb))
-                for cnt in mismatched:
-                    if (bhx, cnt) not in groups:
-                        groups[(bhx, cnt)] = []
-                break
-            if (sm_obj.ragdolls or sm_obj.unk02_blob) and any(k[0] == bhx for k in groups):
-                parsed_sms.append((rec, sm_obj, bhx, vb))
-                break
-            # Recover partially-patched SMs (e.g. from older fixer runs before HKIK support)
-            if sm_obj.unk02_blob:
-                if bhx in local_bones and local_bones[bhx].num_bones != vb.num_bones and not force_custom_bones:
+            if reverse:
+                rev_tgt = _resolve_reverse_target(bhx, vb, snapshots, old_bones_override)
+                if rev_tgt is None:
                     continue
-                van_sm = game_index.get_vanilla_sm(hx)
-                if van_sm is not None:
-                    cand_variants: List[BonesData] = []
-                    if old_bones_override is not None and old_bones_override.num_bones != vb.num_bones:
-                        cand_variants.append(old_bones_override)
-                    for v in snapshots.list_all_variants(bhx):
-                        if v.num_bones != vb.num_bones:
-                            cand_variants.append(v)
-                    cand_maps = [
-                        (cv.num_bones, _map_by_hashes_and_names(cv, vb)[0])
-                        for cv in cand_variants
-                    ]
-                    ik_hit = sm_obj.needs_ik_repair(van_sm, cand_maps)
-                    if ik_hit is not None:
-                        old_cnt, ik_map = ik_hit
-                        stale_ik_sms.append((rec, sm_obj, bhx, vb, ik_map))
+                target_b, _, van_to_old, _, _ = rev_tgt
+                if vb.num_bones in bm_counts:
+                    parsed_sms.append((rec, sm_obj, bhx, vb))
+                    if (bhx, vb.num_bones) not in groups:
+                        groups[(bhx, vb.num_bones)] = []
+                    break
+                if (not bm_counts) and (sm_obj.ragdolls or sm_obj.unk02_blob) and any(k[0] == bhx for k in groups):
+                    parsed_sms.append((rec, sm_obj, bhx, vb))
+                    break
+                if sm_obj.unk02_blob:
+                    if bhx in local_bones and local_bones[bhx].num_bones == vb.num_bones and not force_custom_bones:
+                        continue
+                    van_sm = game_index.get_vanilla_sm(hx)
+                    if sm_obj.needs_reverse_ik_repair(van_sm, van_to_old):
+                        stale_ik_sms.append((rec, sm_obj, bhx, target_b, van_to_old))
                         report.details.append(
-                            tr("fix.sm_ik_detail", lang=lang, sm_id=hx, old_cnt=old_cnt, new_cnt=vb.num_bones)
+                            tr("fix.sm_ik_detail", lang=lang, sm_id=hx, old_cnt=vb.num_bones, new_cnt=target_b.num_bones)
                         )
                         break
+            else:
+                mismatched = [cnt for cnt in bm_counts if cnt != vb.num_bones]
+                if mismatched:
+                    parsed_sms.append((rec, sm_obj, bhx, vb))
+                    for cnt in mismatched:
+                        if (bhx, cnt) not in groups:
+                            groups[(bhx, cnt)] = []
+                    break
+                if (not bm_counts) and (sm_obj.ragdolls or sm_obj.unk02_blob) and any(k[0] == bhx for k in groups):
+                    parsed_sms.append((rec, sm_obj, bhx, vb))
+                    break
+                # Recover partially-patched SMs (e.g. from older fixer runs before HKIK support)
+                if sm_obj.unk02_blob:
+                    if bhx in local_bones and local_bones[bhx].num_bones != vb.num_bones and not force_custom_bones:
+                        continue
+                    van_sm = game_index.get_vanilla_sm(hx)
+                    if van_sm is not None:
+                        cand_variants: List[BonesData] = []
+                        if old_bones_override is not None and old_bones_override.num_bones != vb.num_bones:
+                            cand_variants.append(old_bones_override)
+                        for v in snapshots.list_all_variants(bhx):
+                            if v.num_bones != vb.num_bones:
+                                cand_variants.append(v)
+                        cand_maps = [
+                            (cv.num_bones, _map_by_hashes_and_names(cv, vb)[0])
+                            for cv in cand_variants
+                        ]
+                        ik_hit = sm_obj.needs_ik_repair(van_sm, cand_maps)
+                        if ik_hit is not None:
+                            old_cnt, ik_map = ik_hit
+                            stale_ik_sms.append((rec, sm_obj, bhx, vb, ik_map))
+                            report.details.append(
+                                tr("fix.sm_ik_detail", lang=lang, sm_id=hx, old_cnt=old_cnt, new_cnt=vb.num_bones)
+                            )
+                            break
 
-    # Inspect .unit assets for embedded old 55 skeleton (cha_avatar) and vanilla origin mismatches
+    # Inspect .unit assets for embedded 55 skeleton (cha_avatar) migration/downgrade and vanilla origin mismatches
     target_cha: Optional[UnitTocFile] = game_index.get_vanilla_unit(CHA_AVATAR_ID_HEX) if (fix_units and unit_recs) else None
+    cha_added_hashes: List[int] = []
+    cha_rev_overrides: Dict[int, Tuple[Tuple[float, ...], Tuple[float, ...]]] = {}
+    can_reverse_cha = False
+    if reverse and fix_units and target_cha is not None:
+        van_cha_b = game_index.get_bones(CHA_AVATAR_ID_HEX)
+        if van_cha_b is not None:
+            cha_rev_res = _resolve_reverse_target(CHA_AVATAR_ID_HEX, van_cha_b, snapshots, old_bones_override)
+            if cha_rev_res is not None:
+                rev_cha_b = cha_rev_res[0]
+                rev_set = set(rev_cha_b.bone_hashes)
+                cha_added_hashes = [h for h in van_cha_b.bone_hashes if h not in rev_set]
+                cha_rev_overrides = snapshots.find_unit_node_overrides(CHA_AVATAR_ID_HEX, rev_cha_b.num_bones)
+                can_reverse_cha = bool(cha_added_hashes or cha_rev_overrides)
+
     unit_tasks: List[Tuple[object, UnitTocFile, bool, Optional[UnitTocFile], int]] = []
     need_unit_55 = 0
     need_unit_origin = 0
@@ -360,15 +449,29 @@ def process_patch_bundle(
 
             do_55 = False
             if fix_units and target_cha is not None:
-                diff55 = u_toc.detect_cha_avatar_diff(target_cha)
-                if diff55 is not None:
-                    added55, updated55 = diff55
-                    report.details.append(
-                        tr("fix.unit_55_detail", lang=lang, uid=hx, added=added55, updated=updated55)
-                    )
-                    u_toc.update_embedded_cha_avatar(target_cha)
-                    do_55 = True
-                    need_unit_55 += 1
+                if reverse:
+                    if can_reverse_cha:
+                        rev_diff55 = u_toc.detect_cha_avatar_reverse_diff(
+                            target_cha, cha_added_hashes, cha_rev_overrides
+                        )
+                        if rev_diff55 is not None:
+                            removed55, restored55 = rev_diff55
+                            report.details.append(
+                                tr("fix.unit_55_rev_detail", lang=lang, uid=hx, removed=removed55, restored=restored55)
+                            )
+                            u_toc.downgrade_embedded_cha_avatar(target_cha, cha_added_hashes, cha_rev_overrides)
+                            do_55 = True
+                            need_unit_55 += 1
+                else:
+                    diff55 = u_toc.detect_cha_avatar_diff(target_cha)
+                    if diff55 is not None:
+                        added55, updated55 = diff55
+                        report.details.append(
+                            tr("fix.unit_55_detail", lang=lang, uid=hx, added=added55, updated=updated55)
+                        )
+                        u_toc.update_embedded_cha_avatar(target_cha)
+                        do_55 = True
+                        need_unit_55 += 1
 
             van_u: Optional[UnitTocFile] = None
             origin_cnt = 0
@@ -423,25 +526,57 @@ def process_patch_bundle(
     if not groups and not stale_ik_sms and not unit_tasks:
         report.status = "WARNING" if report.warnings else "OK"
         if unit_recs:
+            key = "fix.all_matched_units_rev" if reverse else "fix.all_matched_units"
             report.details.append(
-                tr("fix.all_matched_units", lang=lang, anims=len(anim_recs), sms=len(sm_recs), units=len(unit_recs))
+                tr(key, lang=lang, anims=len(anim_recs), sms=len(sm_recs), units=len(unit_recs))
             )
         else:
-            report.details.append(tr("fix.all_matched", lang=lang, anims=len(anim_recs), sms=len(sm_recs)))
+            key = "fix.all_matched_rev" if reverse else "fix.all_matched"
+            report.details.append(tr(key, lang=lang, anims=len(anim_recs), sms=len(sm_recs)))
         return report, None, None
 
-    # Resolve mapping for each mismatched (bones_id_hex, old_count)
+    # Resolve mapping for each mismatched (bones_id_hex, src_count)
     group_mappings: Dict[Tuple[str, int], Tuple[List[Optional[int]], BonesData, str]] = {}
     blocked_groups = set()
     for (bhx, old_cnt), anim_items in sorted(groups.items()):
         van_b = game_index.get_bones(bhx)
         assert van_b is not None
 
-        # Guard: if mod overrides .bones with matching old_cnt, warn & skip unless forced
+        # Guard: if mod overrides .bones with matching source count, warn & skip unless forced
         if bhx in local_bones and local_bones[bhx].num_bones == old_cnt and not force_custom_bones:
             blocked_groups.add((bhx, old_cnt))
-            report.warnings.append(
-                tr("fix.custom_bones_guard", lang=lang, bhx=bhx, old_cnt=old_cnt, new_cnt=van_b.num_bones)
+            if reverse:
+                report.warnings.append(
+                    tr("fix.custom_bones_guard_rev", lang=lang, bhx=bhx, old_cnt=old_cnt)
+                )
+            else:
+                report.warnings.append(
+                    tr("fix.custom_bones_guard", lang=lang, bhx=bhx, old_cnt=old_cnt, new_cnt=van_b.num_bones)
+                )
+            continue
+
+        if reverse:
+            rev_res = _resolve_reverse_target(bhx, van_b, snapshots, old_bones_override)
+            if rev_res is None:
+                blocked_groups.add((bhx, old_cnt))
+                continue
+            target_b, src_kind, van_to_old, matched, removed = rev_res
+            added = max(0, target_b.num_bones - matched)
+            if src_kind == "override":
+                how = tr("fix.how.rev_override", lang=lang, matched=matched, old_cnt=old_cnt, removed=removed, added=added)
+            else:
+                how = tr(
+                    "fix.how.rev_snapshot",
+                    lang=lang,
+                    old_cnt=old_cnt,
+                    new_cnt=target_b.num_bones,
+                    matched=matched,
+                    removed=removed,
+                    added=added,
+                )
+            group_mappings[(bhx, old_cnt)] = (van_to_old, target_b, how)
+            report.details.append(
+                tr("fix.skeleton_detail", lang=lang, bhx=bhx, old_cnt=old_cnt, new_cnt=target_b.num_bones, how=how)
             )
             continue
 
@@ -538,7 +673,7 @@ def process_patch_bundle(
             if bhash in rest_by_hash:
                 pos, rot, scale = rest_by_hash[bhash]
                 return RawBoneInitialState.from_uncompressed(pos, rot, scale)
-            if van_anim is not None and new_idx < len(van_anim.initial_states):
+            if not reverse and van_anim is not None and new_idx < len(van_anim.initial_states):
                 return van_anim.initial_states[new_idx]
             return RawBoneInitialState.from_uncompressed([0.0, 0.0, 0.0], [0.0, 0.0, 0.0, 1.0], [1.0, 1.0, 1.0])
 
@@ -644,6 +779,7 @@ def fix_targets(
     fix_units: bool = True,
     fix_origins: bool = True,
     zip_in_place: bool = False,
+    reverse: bool = False,
     progress_cb: Optional[Callable[[str], None]] = None,
     lang: Optional[str] = None,
 ) -> List[PatchFixReport]:
@@ -681,6 +817,7 @@ def fix_targets(
                 allow_low_confidence=allow_low_confidence,
                 fix_units=fix_units,
                 fix_origins=fix_origins,
+                reverse=reverse,
                 lang=lang,
             )
             if not dry_run and rep.status == "FIXED" and out_bytes is not None:
@@ -734,6 +871,7 @@ def fix_targets(
                             allow_low_confidence=allow_low_confidence,
                             fix_units=fix_units,
                             fix_origins=fix_origins,
+                            reverse=reverse,
                             lang=lang,
                         )
                         sub_reports.append(mrep)
@@ -762,7 +900,8 @@ def fix_targets(
                     elif agg.warnings:
                         agg.status = "WARNING"
                 elif replacements:
-                    target_zip = path if zip_in_place else path.with_name(f"{path.stem}_fixed.zip")
+                    suffix = "reversed" if reverse else "fixed"
+                    target_zip = path if zip_in_place else path.with_name(f"{path.stem}_{suffix}.zip")
                     if zip_in_place:
                         bpath = broot / path.name
                         bpath.parent.mkdir(parents=True, exist_ok=True)

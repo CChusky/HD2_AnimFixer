@@ -10,6 +10,9 @@
 - **模型 `.unit` 旧版 55 骨架 (`cha_avatar`) 升级与原版原点对齐**：
   - 自动识别内嵌旧版 `cha_avatar`（`5556372446766824087` / `0x4d1c334d294dfa97`）骨骼树的护甲/素体 `.unit`，自动补入新版新增骨骼（如 `attach_utility_slot`）、同步变化节点变换与层级、重映射 `MeshInfo.TransformIndex` / `BoneInfo.RealIndices` / 灯光绑定索引并重算 `BoneInfo.Bones` 逆绑定矩阵。
   - 自动对比 Mod 中每个 `.unit` 与游戏原版对应 `.unit` 的网格原点位置；若不一致，将原点移回原版原点并同步修正 `.gpu_resources` 顶点坐标（纯平移时法线/UV/权重逐字节零损保留）及逆绑定矩阵，确保游戏内世界空间几何不变。
+- **双向正向 / 反向转换模式（`90 骨 ↔ 91 骨`）**：
+  - 默认执行 **正向修复（90 → 91）**，将旧 Mod 迁移至当前最新游戏骨架；
+  - 内置 **反向降级模式（91 → 90，支持 GUI 单选切换与 CLI `-r` / `--reverse`）**：可将新版 `91` 骨动画、状态机（含 BlendMask / Ragdoll / HKIK）以及 `55` 模型 `.unit` 逆向转回旧版 `90` 骨结构，ZIP 压缩包默认另存 `*_reversed.zip`。
 - **自动识别动画所属骨架**：遍历本机最新原版状态机与 Unit 引用（`.state_machine → .unit → .bones`），自动判断补丁中每个 `.animation` 对应的目标骨架并缓存索引。
 - **无损迁移关键帧与关联状态机**：原样保留压缩（`type=1/2/3`）和未压缩（`subtype=4/5/6`）关键帧字节，仅更新骨骼数量并重排 `initial_bone_states` 与关键帧骨骼索引：
   - 完整保留音效触发事件（`type=0, subtype=2`），不破坏换弹音效；
@@ -49,6 +52,9 @@ python hd2_anim_fix.py --check "Mod文件夹或补丁路径"
 
 # 修复文件夹、*.patch_* 单文件或 .zip 压缩包（默认生成 *_fixed.zip）
 python hd2_anim_fix.py "Mod文件夹" "某个动作Mod.zip"
+
+# 反向模式：将新版 91 骨资产逆向转为旧版 90 骨（默认生成 *_reversed.zip）
+python hd2_anim_fix.py --reverse "新版Mod文件夹" "新版Mod.zip"
 
 # 保存当前游戏全套原版骨架快照，防范后续大更
 python hd2_anim_fix.py --snapshot

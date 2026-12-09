@@ -411,26 +411,33 @@ class StateMachineAsset:
             out.append((st, ik_type, name_hash, abs_offs, bones))
         return out
 
+    def _comparable_ik_pairs(
+        self,
+        vanilla_sm: Optional["StateMachineAsset"],
+    ) -> List[Tuple[List[int], List[int]]]:
+        """Return matching (mod_ik_bones, van_ik_bones) pairs keyed by (ik_type, name_hash)."""
+        if vanilla_sm is None or not self.unk02_blob or not vanilla_sm.unk02_blob:
+            return []
+        mod_entries = self._parse_unk02_ik_entries(self.unk02_blob)
+        van_entries = self._parse_unk02_ik_entries(vanilla_sm.unk02_blob)
+        if not mod_entries or not van_entries:
+            return []
+        van_by_key: Dict[Tuple[int, int], List[int]] = {
+            (ik_t, nh): bones for _, ik_t, nh, _, bones in van_entries
+        }
+        return [
+            (bones, van_by_key[(ik_t, nh)])
+            for _, ik_t, nh, _, bones in mod_entries
+            if (ik_t, nh) in van_by_key
+        ]
+
     def needs_ik_repair(
         self,
         vanilla_sm: Optional["StateMachineAsset"],
         candidates: Sequence[Tuple[int, List[Optional[int]]]],
     ) -> Optional[Tuple[int, List[Optional[int]]]]:
         """Detect stale pre-update bone indices in unk02 HKIK chains when BlendMasks were already updated."""
-        if vanilla_sm is None or not self.unk02_blob or not vanilla_sm.unk02_blob:
-            return None
-        mod_entries = self._parse_unk02_ik_entries(self.unk02_blob)
-        van_entries = self._parse_unk02_ik_entries(vanilla_sm.unk02_blob)
-        if not mod_entries or not van_entries:
-            return None
-        van_by_key: Dict[Tuple[int, int], List[int]] = {
-            (ik_t, nh): bones for _, ik_t, nh, _, bones in van_entries
-        }
-        comparable = [
-            (bones, van_by_key[(ik_t, nh)])
-            for _, ik_t, nh, _, bones in mod_entries
-            if (ik_t, nh) in van_by_key
-        ]
+        comparable = self._comparable_ik_pairs(vanilla_sm)
         if not comparable:
             return None
         direct_matches = sum(1 for mb, vb in comparable if mb == vb)
@@ -464,6 +471,39 @@ class StateMachineAsset:
                 best_score = mapped_matches
                 best_cand = (old_cnt, mapping)
         return best_cand
+
+    def needs_reverse_ik_repair(
+        self,
+        vanilla_sm: Optional["StateMachineAsset"],
+        new_to_old: Sequence[Optional[int]],
+    ) -> bool:
+        """Detect un-downgraded vanilla bone indices in unk02 HKIK chains when BlendMasks already match legacy."""
+        comparable = self._comparable_ik_pairs(vanilla_sm)
+        if not comparable:
+            return False
+        n = len(new_to_old)
+        van_matches = 0
+        target_matches = 0
+        remapped_valid = 0
+        for mb, vb in comparable:
+            target: List[int] = []
+            ok = True
+            for b in vb:
+                if b < 0:
+                    target.append(b)
+                elif 0 <= b < n and new_to_old[b] is not None:
+                    target.append(new_to_old[b])  # type: ignore[arg-type]
+                else:
+                    ok = False
+                    break
+            if not ok:
+                continue
+            remapped_valid += 1
+            if mb == vb:
+                van_matches += 1
+            if mb == target:
+                target_matches += 1
+        return remapped_valid > 0 and van_matches > target_matches
 
     def remap_bones(
         self,
@@ -1728,6 +1768,18 @@ class UnitTocFile:
         if added == 0 and updated == 0:
             return (0, 0)
 
+        self._finalize_rebuild_from_nodes(nodes, mod_mesh_tis)
+        return (added, updated)
+
+    def _finalize_rebuild_from_nodes(
+        self,
+        nodes: List[List[object]],
+        mod_mesh_tis: set,
+        *,
+        removed_parent_redirect: Optional[Dict[int, int]] = None,
+        reparented_old_indices: Optional[set] = None,
+    ) -> None:
+        """Rebuild transform tables, propagate shifted parents, remap index tables, and recompute BoneInfo."""
         old_to_new: Dict[int, int] = {}
         new_by_hash: Dict[int, int] = {}
         for ni, nd in enumerate(nodes):
@@ -1735,6 +1787,11 @@ class UnitTocFile:
             if old_i >= 0:
                 old_to_new[old_i] = ni
             new_by_hash.setdefault(int(nd[1]), ni)
+
+        if removed_parent_redirect:
+            for old_rm, old_surv in removed_parent_redirect.items():
+                if old_surv in old_to_new:
+                    old_to_new[old_rm] = old_to_new[old_surv]
 
         # Update any custom non-cha child attached to a shifted cha parent so its world matrix stays consistent
         changed_hashes = {int(nd[1]) for nd in nodes if nd[6]}
@@ -1745,7 +1802,6 @@ class UnitTocFile:
                 if p_h in changed_hashes:
                     p_ni = new_by_hash[p_h]
                     m_par = st_to_mat4(nodes[p_ni][3])  # type: ignore[arg-type]
-                    # Keep local transform relative to parent; recompute world matrix
                     c_lt = nd[2]  # type: ignore[assignment]
                     rx, ry, rz = c_lt[0:3], c_lt[3:6], c_lt[6:9]
                     px, py, pz = c_lt[9:12]
@@ -1758,16 +1814,28 @@ class UnitTocFile:
                     ]
                     nd[3] = mat4_to_st(mat4_mul(m_par, m_loc))
 
+        # Recompute local transforms for surviving children whose parent was removed/redirected
+        if reparented_old_indices:
+            for nd in nodes:
+                old_i = int(nd[0])
+                if old_i in reparented_old_indices and not nd[6]:
+                    p_h = int(nd[5])
+                    p_ni = new_by_hash.get(p_h, 0)
+                    m_node = st_to_mat4(nd[3])  # type: ignore[arg-type]
+                    m_par = st_to_mat4(nodes[p_ni][3])  # type: ignore[arg-type]
+                    nd[2] = mat4_to_local_transform(m_node, m_par)
+
         new_lt: List[Tuple[float, ...]] = []
         new_mat: List[Tuple[float, ...]] = []
         new_ent: List[Tuple[int, int]] = []
         new_hashes: List[int] = []
-        for ni, nd in enumerate(nodes):
+        repar = reparented_old_indices or set()
+        for nd in nodes:
             old_i = int(nd[0])
             new_lt.append(nd[2])  # type: ignore[arg-type]
             new_mat.append(nd[3])  # type: ignore[arg-type]
             new_hashes.append(int(nd[1]))
-            if nd[6]:
+            if nd[6] or old_i in repar:
                 p_ni = new_by_hash.get(int(nd[5]), 0)
             elif old_i >= 0:
                 old_par = self.transform_entries[old_i][1]
@@ -1791,7 +1859,112 @@ class UnitTocFile:
                 struct.pack_into("<I", lr, 4, old_to_new[old_bi])
 
         self._recompute_bone_infos()
-        return (added, updated)
+
+    def detect_cha_avatar_reverse_diff(
+        self,
+        ref_cha: "UnitTocFile",
+        added_bone_hashes: Sequence[int],
+        node_overrides: Optional[Dict[int, Tuple[Tuple[float, ...], Tuple[float, ...]]]] = None,
+    ) -> Optional[Tuple[int, int]]:
+        """Check whether embedded new cha_avatar skeleton needs reverse downgrade to legacy layout.
+
+        Returns None if unit does not embed cha_avatar or is already downgraded;
+        otherwise returns (extra_bone_count, override_node_count).
+        """
+        if not self.is_embedded_cha_avatar(ref_cha):
+            return None
+        mod_mesh_tis = {mi.transform_index for mi in self.mesh_infos}
+        added_set = set(added_bone_hashes)
+        overrides = node_overrides or {}
+
+        removed = 0
+        restored = 0
+        for i, h in enumerate(self.name_hashes):
+            if i in mod_mesh_tis:
+                continue
+            if h in added_set:
+                removed += 1
+                continue
+            ov = overrides.get(h)
+            if ov is not None:
+                ov_lt, ov_mat = ov
+                lt_diff = max(abs(a - b) for a, b in zip(self.local_transforms[i], ov_lt))
+                if lt_diff > 1e-4 or mat4_max_diff(st_to_mat4(self.matrices_v16[i]), st_to_mat4(ov_mat)) > 1e-4:
+                    restored += 1
+        if removed == 0 and restored == 0:
+            return None
+        return (removed, restored)
+
+    def downgrade_embedded_cha_avatar(
+        self,
+        ref_cha: "UnitTocFile",
+        added_bone_hashes: Sequence[int],
+        node_overrides: Optional[Dict[int, Tuple[Tuple[float, ...], Tuple[float, ...]]]] = None,
+    ) -> Tuple[int, int]:
+        """Downgrade embedded new cha_avatar skeleton back to legacy layout.
+
+        Returns (removed_count, restored_count).
+        """
+        if not self.is_embedded_cha_avatar(ref_cha):
+            return (0, 0)
+        mod_mesh_tis = {mi.transform_index for mi in self.mesh_infos}
+        added_set = set(added_bone_hashes)
+        overrides = node_overrides or {}
+
+        rm_indices = {
+            i for i, h in enumerate(self.name_hashes)
+            if i not in mod_mesh_tis and h in added_set
+        }
+        removed_parent_redirect: Dict[int, int] = {}
+        for rm_i in rm_indices:
+            cur = self.transform_entries[rm_i][1]
+            seen = {rm_i}
+            while cur in rm_indices and cur not in seen and 0 <= cur < len(self.transform_entries):
+                seen.add(cur)
+                nxt = self.transform_entries[cur][1]
+                if nxt == cur:
+                    cur = 0
+                    break
+                cur = nxt
+            if cur in rm_indices or cur < 0 or cur >= len(self.name_hashes):
+                cur = 0
+            removed_parent_redirect[rm_i] = cur
+
+        nodes: List[List[object]] = []
+        reparented: set = set()
+        restored = 0
+        for i, h in enumerate(self.name_hashes):
+            if i in rm_indices:
+                continue
+            lt = self.local_transforms[i]
+            mat = self.matrices_v16[i]
+            inc, p_idx = self.transform_entries[i]
+            if p_idx in rm_indices:
+                p_idx = removed_parent_redirect[p_idx]
+                reparented.add(i)
+            p_hash = self.name_hashes[p_idx]
+            is_ov = False
+            if i not in mod_mesh_tis and h in overrides:
+                ov_lt, ov_mat = overrides[h]
+                lt_diff = max(abs(a - b) for a, b in zip(lt, ov_lt))
+                if lt_diff > 1e-4 or mat4_max_diff(st_to_mat4(mat), st_to_mat4(ov_mat)) > 1e-4:
+                    restored += 1
+                lt = ov_lt
+                mat = ov_mat
+                is_ov = True
+            nodes.append([i, h, lt, mat, inc, p_hash, is_ov])
+
+        removed = len(rm_indices)
+        if removed == 0 and restored == 0:
+            return (0, 0)
+
+        self._finalize_rebuild_from_nodes(
+            nodes,
+            mod_mesh_tis,
+            removed_parent_redirect=removed_parent_redirect,
+            reparented_old_indices=reparented,
+        )
+        return (removed, restored)
 
     def _find_matching_vanilla_mesh(self, mod_mi: UnitMeshInfo, van_unit: "UnitTocFile") -> Optional[UnitMeshInfo]:
         for vmi in van_unit.mesh_infos:

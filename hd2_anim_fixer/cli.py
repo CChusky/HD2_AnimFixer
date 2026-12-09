@@ -59,6 +59,7 @@ def build_parser(lang: str) -> argparse.ArgumentParser:
     p.add_argument("--gui", action="store_true", help=tr("cli.arg.gui", lang=lang))
     p.add_argument("-l", "--lang", choices=("auto", "zh", "en"), default="auto", help=tr("cli.arg.lang", lang=lang))
     p.add_argument("-n", "--check", "--dry-run", dest="dry_run", action="store_true", help=tr("cli.arg.check", lang=lang))
+    p.add_argument("-r", "--reverse", action="store_true", help=tr("cli.arg.reverse", lang=lang))
     p.add_argument("--game-data", type=Path, default=None, help=tr("cli.arg.game_data", lang=lang))
     p.add_argument("--old-bones", type=Path, default=None, help=tr("cli.arg.old_bones", lang=lang))
     p.add_argument("--zip-in-place", action="store_true", help=tr("cli.arg.zip_inplace", lang=lang))
@@ -95,7 +96,12 @@ def main(argv: Optional[List[str]] = None) -> int:
     )
     if args.gui or frozen_gui_drop or (not args.targets and not args.snapshot and not args.rebuild_index):
         from .gui import launch_gui
-        launch_gui(initial_paths=[Path(t) for t in args.targets], game_data=args.game_data, lang=lang)
+        launch_gui(
+            initial_paths=[Path(t) for t in args.targets],
+            game_data=args.game_data,
+            lang=lang,
+            reverse=args.reverse,
+        )
         return 0
 
     data_dir = find_game_data_dir(args.game_data)
@@ -123,6 +129,7 @@ def main(argv: Optional[List[str]] = None) -> int:
             fix_units=args.fix_units,
             fix_origins=args.fix_origins,
             zip_in_place=args.zip_in_place,
+            reverse=args.reverse,
             progress_cb=print,
             lang=lang,
         )

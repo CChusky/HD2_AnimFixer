@@ -10,6 +10,8 @@ A lossless, Blender-free binary fixer for **Helldivers 2** mods whose animations
 - **Model `.unit` `cha_avatar` ("55 skeleton") migration & origin reconfirmation**:
   - Automatically detects armor/model `.unit` files embedding an outdated `cha_avatar` (`5556372446766824087` / `0x4d1c334d294dfa97`) hierarchy, inserts newly added vanilla bones (such as `attach_utility_slot`), updates changed transforms/matrices/parents, remaps `MeshInfo.TransformIndex` / `BoneInfo.RealIndices` / `LightList`, and recomputes `BoneInfo.Bones` inverse bind pose matrices.
   - Compares each `.unit`'s mesh origins against its corresponding vanilla `.unit` in game data; whenever an origin disagrees with vanilla, moves the origin back to vanilla while preserving world-space geometry in `.gpu_resources` (leaving normals/UVs/weights bit-for-bit intact on pure translations) and keeping inverse bind matrices consistent.
+- **Bidirectional Forward & Reverse Conversion (`90 <-> 91`)**:
+  - Supports **Forward Fix (`90 -> 91`)** for updating legacy mods to current vanilla skeletons, AND **Reverse Mode (`91 -> 90` via `-r` / `--reverse` or the GUI Mode Selector)** to downgrade current animations, state machines (BlendMasks, Ragdolls, HKIK chains), and embedded `cha_avatar` 55 skeletons back to legacy layout (outputs `*_reversed.zip` for ZIPs).
 - **Automatic skeleton resolution**: Maps every `.animation` and `.state_machine` asset in a mod back to its target vanilla `.bones` via `state_machine -> unit -> bones` links in the installed game files, and caches the game index per build.
 - **Lossless remapping**: Preserves compressed (`type=1/2/3`) and uncompressed (`subtype=4/5/6`) keyframe payloads verbatim while updating bone counts and remapping `initial_bone_states` + keyframe bone indices:
   - Preserves sound trigger events (`type=0, subtype=2`) untouched.
@@ -49,6 +51,9 @@ python hd2_anim_fix.py --check "path/to/mod_folder"
 
 # Fix folders, individual *.patch_* files, or .zip archives (creates *_fixed.zip by default)
 python hd2_anim_fix.py "path/to/mod_folder" "path/to/mod_archive.zip"
+
+# Reverse mode: convert current 91-bone assets back to legacy 90-bone layout (creates *_reversed.zip)
+python hd2_anim_fix.py --reverse "path/to/new_mod_folder" "path/to/new_mod.zip"
 
 # Snapshot current vanilla skeletons for future game updates
 python hd2_anim_fix.py --snapshot

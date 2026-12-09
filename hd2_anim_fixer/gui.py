@@ -165,12 +165,13 @@ class AnimFixerGUI:
         initial_paths: Optional[List[Path]] = None,
         game_data: Optional[Path] = None,
         lang: Optional[str] = None,
+        reverse: bool = False,
     ):
         _enable_dpi_awareness()
         self.lang = set_default_lang(lang or detect_system_lang())
         self.root = tk.Tk()
-        self.root.geometry("880x700")
-        self.root.minsize(740, 580)
+        self.root.geometry("880x740")
+        self.root.minsize(740, 620)
 
         self.queue: queue.Queue = queue.Queue()
         self.busy = False
@@ -178,6 +179,7 @@ class AnimFixerGUI:
         self.status_key = "gui.status.ready"
 
         found_gd = find_game_data_dir(game_data)
+        self.direction_var = tk.StringVar(value="reverse" if reverse else "forward")
         self.game_data_var = tk.StringVar(value=str(found_gd) if found_gd else "")
         self.old_bones_var = tk.StringVar(value="")
         self.dry_run_var = tk.BooleanVar(value=False)
@@ -211,6 +213,18 @@ class AnimFixerGUI:
         hdr.pack(fill="x", padx=10, pady=(6, 0))
         self.btn_lang = ttk.Button(hdr, command=self._toggle_lang)
         self.btn_lang.pack(side="right")
+
+        # 0. Conversion Mode Frame (Forward 90->91 vs Reverse 91->90)
+        self.frm_mode = ttk.LabelFrame(self.root)
+        self.frm_mode.pack(fill="x", **pad)
+        self.rb_forward = ttk.Radiobutton(
+            self.frm_mode, value="forward", variable=self.direction_var, command=self._apply_lang
+        )
+        self.rb_forward.pack(anchor="w", padx=8, pady=(4, 1))
+        self.rb_reverse = ttk.Radiobutton(
+            self.frm_mode, value="reverse", variable=self.direction_var, command=self._apply_lang
+        )
+        self.rb_reverse.pack(anchor="w", padx=8, pady=(1, 5))
 
         # 1. Game Data Frame
         self.frm_game = ttk.LabelFrame(self.root)
@@ -292,29 +306,40 @@ class AnimFixerGUI:
         self.log_box = scrolledtext.ScrolledText(self.frm_log, wrap="word", state="disabled", font=("Consolas", 10))
         self.log_box.pack(fill="both", expand=True, padx=8, pady=6)
 
+    def _is_reverse(self) -> bool:
+        return self.direction_var.get() == "reverse"
+
     def _apply_lang(self) -> None:
+        is_rev = self._is_reverse()
         self.root.title(self._t("gui.title"))
         self.btn_lang.configure(text=self._t("gui.lang_btn"))
+        self.frm_mode.configure(text=self._t("gui.sec.mode"))
+        self.rb_forward.configure(text=self._t("gui.mode_dir.forward"))
+        self.rb_reverse.configure(text=self._t("gui.mode_dir.reverse"))
         self.frm_game.configure(text=self._t("gui.sec.game"))
         self.btn_browse_gd.configure(text=self._t("gui.btn.browse"))
         self.btn_snapshot.configure(text=self._t("gui.btn.snapshot"))
-        self.lbl_old_bones.configure(text=self._t("gui.lbl.old_bones"))
+        self.lbl_old_bones.configure(text=self._t("gui.lbl.old_bones_rev" if is_rev else "gui.lbl.old_bones"))
         self.btn_pick_bones.configure(text=self._t("gui.btn.pick_file"))
         self.btn_clear_bones.configure(text=self._t("gui.btn.clear"))
         self.frm_targets.configure(text=self._t("gui.sec.targets"))
-        self.lbl_drop_hint.configure(text=self._t("gui.drop_hint"))
+        self.lbl_drop_hint.configure(
+            text=self._t("gui.drop_hint"),
+            bg="#fff5e6" if is_rev else "#eef4ff",
+            fg="#8a4b00" if is_rev else "#1a4d8f",
+        )
         self.btn_add_dir.configure(text=self._t("gui.btn.add_dir"))
         self.btn_add_files.configure(text=self._t("gui.btn.add_files"))
         self.btn_remove.configure(text=self._t("gui.btn.remove"))
         self.btn_clear_list.configure(text=self._t("gui.btn.clear_list"))
         self.btn_open_backups.configure(text=self._t("gui.btn.open_backups"))
         self.chk_dry.configure(text=self._t("gui.chk.dry_run"))
-        self.chk_zip_ip.configure(text=self._t("gui.chk.zip_inplace"))
+        self.chk_zip_ip.configure(text=self._t("gui.chk.zip_inplace_rev" if is_rev else "gui.chk.zip_inplace"))
         self.chk_force.configure(text=self._t("gui.chk.force_custom"))
-        self.chk_units.configure(text=self._t("gui.chk.fix_units"))
+        self.chk_units.configure(text=self._t("gui.chk.fix_units_rev" if is_rev else "gui.chk.fix_units"))
         self.chk_origins.configure(text=self._t("gui.chk.fix_origins"))
         self.btn_check.configure(text=self._t("gui.btn.check"))
-        self.btn_fix.configure(text=self._t("gui.btn.fix"))
+        self.btn_fix.configure(text=self._t("gui.btn.fix_rev" if is_rev else "gui.btn.fix"))
         self.frm_log.configure(text=self._t("gui.sec.log"))
         self.status_var.set(self._t(self.status_key))
 
@@ -369,7 +394,8 @@ class AnimFixerGUI:
             self.game_data_var.set(str(found or d))
 
     def _browse_old_bones(self) -> None:
-        f = filedialog.askopenfilename(title=self._t("gui.dlg.pick_bones"))
+        key = "gui.dlg.pick_bones_rev" if self._is_reverse() else "gui.dlg.pick_bones"
+        f = filedialog.askopenfilename(title=self._t(key))
         if f:
             self.old_bones_var.set(f)
 
@@ -427,6 +453,7 @@ class AnimFixerGUI:
             return
 
         lang = self.lang
+        is_rev = self._is_reverse()
         dry = self.dry_run_var.get() if force_dry is None else force_dry
         old_b = Path(self.old_bones_var.get().strip()) if self.old_bones_var.get().strip() else None
         zip_ip = self.zip_inplace_var.get()
@@ -436,7 +463,11 @@ class AnimFixerGUI:
         targets_copy = list(self.targets)
 
         self._set_busy(True, "gui.status.work_busy")
-        mode_lbl = tr("gui.mode.check" if dry else "gui.mode.fix", lang=lang)
+        if dry:
+            mode_key = "gui.mode.check_rev" if is_rev else "gui.mode.check"
+        else:
+            mode_key = "gui.mode.fix_rev" if is_rev else "gui.mode.fix"
+        mode_lbl = tr(mode_key, lang=lang)
         self._append_log(tr("gui.log.start", lang=lang, mode=mode_lbl, count=len(targets_copy)))
 
         def _worker():
@@ -456,6 +487,7 @@ class AnimFixerGUI:
                         fix_units=fix_u,
                         fix_origins=fix_o,
                         zip_in_place=zip_ip,
+                        reverse=is_rev,
                         progress_cb=lambda m: self.queue.put(("log", m)),
                         lang=lang,
                     )
@@ -491,5 +523,6 @@ def launch_gui(
     initial_paths: Optional[List[Path]] = None,
     game_data: Optional[Path] = None,
     lang: Optional[str] = None,
+    reverse: bool = False,
 ) -> None:
-    AnimFixerGUI(initial_paths=initial_paths, game_data=game_data, lang=lang).run()
+    AnimFixerGUI(initial_paths=initial_paths, game_data=game_data, lang=lang, reverse=reverse).run()

@@ -359,6 +359,30 @@ class BoneSnapshotStore:
                 self.data = json.loads(src.read_text(encoding="utf-8"))
             except Exception:
                 self.data = {"version": 1, "skeletons": {}}
+        # Backfill shipped overrides/variants if user's runtime cache predates a tool upgrade
+        if path is None and src == self.path and SHIPPED_SNAPSHOT_PATH.exists() and SHIPPED_SNAPSHOT_PATH != self.path:
+            try:
+                shipped = json.loads(SHIPPED_SNAPSHOT_PATH.read_text(encoding="utf-8"))
+                self._merge_shipped_defaults(shipped)
+            except Exception:
+                pass
+
+    def _merge_shipped_defaults(self, shipped: Dict) -> None:
+        skels = self.data.setdefault("skeletons", {})
+        for bhx, cnt_map in shipped.get("skeletons", {}).items():
+            dst_cnt_map = skels.setdefault(bhx, {})
+            for cnt_str, items in cnt_map.items():
+                dst_items: List[Dict] = dst_cnt_map.setdefault(cnt_str, [])
+                for s_item in items:
+                    matched = None
+                    for d_item in dst_items:
+                        if d_item.get("names") == s_item.get("names") and d_item.get("hashes") == s_item.get("hashes"):
+                            matched = d_item
+                            break
+                    if matched is None:
+                        dst_items.append(s_item)
+                    elif "unit_node_overrides" in s_item and "unit_node_overrides" not in matched:
+                        matched["unit_node_overrides"] = s_item["unit_node_overrides"]
 
     def save(self) -> None:
         self.path.parent.mkdir(parents=True, exist_ok=True)
@@ -382,6 +406,46 @@ class BoneSnapshotStore:
         out: List[BonesData] = []
         for item in raw_list:
             out.append(BonesData(item["hashes"], item["names"], [len(item["names"])], [0.0]))
+        return out
+
+    def find_reverse_target_variants(self, bones_id_hex: str, current_count: int) -> List[BonesData]:
+        """Return historical snapshot variants matching a different bone count (legacy smaller counts first)."""
+        skel_map = self.data.get("skeletons", {}).get(bones_id_hex, {})
+        smaller: List[Tuple[int, Dict]] = []
+        larger: List[Tuple[int, Dict]] = []
+        for cnt_str, items in skel_map.items():
+            if not cnt_str.isdigit():
+                continue
+            cnt = int(cnt_str)
+            if cnt == current_count:
+                continue
+            target_list = smaller if cnt < current_count else larger
+            for item in items:
+                target_list.append((cnt, item))
+        smaller.sort(key=lambda pair: -pair[0])
+        larger.sort(key=lambda pair: pair[0])
+        out: List[BonesData] = []
+        for _, item in smaller + larger:
+            out.append(BonesData(item["hashes"], item["names"], [len(item["names"])], [0.0]))
+        return out
+
+    def find_unit_node_overrides(
+        self, bones_id_hex: str, bone_count: int
+    ) -> Dict[int, Tuple[Tuple[float, ...], Tuple[float, ...]]]:
+        """Return optional stored unit node (local_transform_16f, world_mat_16f) overrides keyed by name_hash."""
+        skel_map = self.data.get("skeletons", {}).get(bones_id_hex, {})
+        out: Dict[int, Tuple[Tuple[float, ...], Tuple[float, ...]]] = {}
+        for item in skel_map.get(str(bone_count), []):
+            raw_ov = item.get("unit_node_overrides")
+            if not isinstance(raw_ov, dict):
+                continue
+            for h_hex, vals in raw_ov.items():
+                lt16 = vals.get("lt16")
+                mat16 = vals.get("mat16")
+                if isinstance(lt16, list) and len(lt16) == 16 and isinstance(mat16, list) and len(mat16) == 16:
+                    out[int(h_hex, 16)] = (tuple(float(x) for x in lt16), tuple(float(x) for x in mat16))
+            if out:
+                break
         return out
 
     def list_all_variants(self, bones_id_hex: str) -> List[BonesData]:

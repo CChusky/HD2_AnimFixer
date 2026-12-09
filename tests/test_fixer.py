@@ -14,7 +14,7 @@ from typing import Dict, List, Optional, Tuple
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from hd2_anim_fixer.cli import build_parser, format_report
-from hd2_anim_fixer.fixer import fix_targets, process_patch_bytes
+from hd2_anim_fixer.fixer import fix_targets, process_patch_bundle, process_patch_bytes
 from hd2_anim_fixer.game_index import BoneSnapshotStore, GameIndex
 from hd2_anim_fixer.i18n import tr
 from hd2_anim_fixer.stingray import (
@@ -416,9 +416,10 @@ class PortableFixerTests(unittest.TestCase):
 
         called = {}
 
-        def _fake_launch_gui(initial_paths=None, game_data=None, lang=None):
+        def _fake_launch_gui(initial_paths=None, game_data=None, lang=None, reverse=False):
             called["initial_paths"] = initial_paths
             called["lang"] = lang
+            called["reverse"] = reverse
 
         orig_frozen = getattr(sys, "frozen", None)
         orig_out, orig_err = sys.stdout, sys.stderr
@@ -428,10 +429,11 @@ class PortableFixerTests(unittest.TestCase):
             sys.stdout = None
             sys.stderr = None
             gui_mod.launch_gui = _fake_launch_gui
-            rc = cli_mod.main(["--lang", "zh", "D:/Mods/SampleMod"])
+            rc = cli_mod.main(["--lang", "zh", "--reverse", "D:/Mods/SampleMod"])
             self.assertEqual(rc, 0)
             self.assertEqual(called["initial_paths"], [Path("D:/Mods/SampleMod")])
             self.assertEqual(called["lang"], "zh")
+            self.assertTrue(called["reverse"])
         finally:
             if orig_frozen is None:
                 if hasattr(sys, "frozen"):
@@ -488,6 +490,126 @@ class PortableFixerTests(unittest.TestCase):
         ok_rep, ok_bytes = process_patch_bytes(healed_bytes, "healed_ik", self.gi, self.snaps, dry_run=True, lang="en")
         self.assertEqual(ok_rep.status, "OK")
         self.assertIsNone(ok_bytes)
+
+    def test_shipped_snapshot_reverse_91_to_90_and_overrides(self) -> None:
+        shipped = BoneSnapshotStore()
+        rev_cands = shipped.find_reverse_target_variants("4d1c334d294dfa97", 91)
+        self.assertTrue(len(rev_cands) >= 1)
+        self.assertEqual(rev_cands[0].num_bones, 90)
+        self.assertNotIn("attach_utility_slot", rev_cands[0].bone_names)
+        ov = shipped.find_unit_node_overrides("4d1c334d294dfa97", 90)
+        self.assertEqual(len(ov), 19)
+        cam_h = murmur32_hash("attach_cam_1")
+        self.assertIn(cam_h, ov)
+        self.assertAlmostEqual(ov[cam_h][0][13], 1.0, places=5)
+
+    def test_reverse_animation_sm_and_roundtrip(self) -> None:
+        new_poses = dict(OLD_POSES)
+        new_poses["utility_slot"] = NEW_EXTRA_POSE
+        new_hkik = _build_hkik_blob((4, 1, 4, 5), (3, 4, 5, -1))
+        new_sm = _build_sm_blob([FAKE_ANIM_NORM_ID, FAKE_ANIM_ADD_ID], [1.0, 0.5, 0.0, 1.0, 1.0, 0.2], [1, 2, 4], unk02_blob=new_hkik)
+        new_norm = _build_anim_blob(
+            NEW_NAMES,
+            new_poses,
+            [("l_arm", 0.5, [0.3, 1.4, 0.2]), ("utility_slot", 0.6, [0.1, 0.2, 0.3]), ("head", 0.8, [0.0, 1.8, 0.0])],
+            [(0xABCDEF01, 0.25)],
+        )
+        new_add = _build_anim_blob(NEW_NAMES, new_poses, [("r_arm", 0.2, [0.1, 0.0, 0.0])], additive=True)
+        new_patch = _pack_patch([(FAKE_SM_ID, SM_TYPE, new_sm), (FAKE_ANIM_NORM_ID, ANIM_TYPE, new_norm), (FAKE_ANIM_ADD_ID, ANIM_TYPE, new_add)])
+
+        # Dry-run reverse check
+        r_chk, c_out = process_patch_bytes(new_patch, "rev_chk", self.gi, self.snaps, dry_run=True, reverse=True, lang="en")
+        self.assertEqual(r_chk.status, "NEEDS_FIX")
+        self.assertEqual(r_chk.fixed_anims, 2)
+        self.assertEqual(r_chk.fixed_sms, 1)
+        self.assertIsNone(c_out)
+
+        # Apply reverse downgrade (new 6-bone -> old 5-bone)
+        r_rev, rev_bytes = process_patch_bytes(new_patch, "rev_fix", self.gi, self.snaps, dry_run=False, reverse=True, lang="en")
+        self.assertEqual(r_rev.status, "FIXED")
+        self.assertEqual(r_rev.fixed_anims, 2)
+        self.assertEqual(r_rev.fixed_sms, 1)
+
+        pa_rev = PatchArchive.from_bytes(rev_bytes)
+        sm_rev = StateMachineAsset(pa_rev.records[0].payload)
+        self.assertEqual(len(sm_rev.blend_masks[0]), 5)
+        self.assertEqual([round(x, 3) for x in sm_rev.blend_masks[0]], [1.0, 0.5, 1.0, 1.0, 0.2])
+        # utility_slot ragdoll (2) dropped; r_arm (4) -> 2, chest (1) -> 1
+        self.assertEqual([r[0] for r in sm_rev.ragdolls], [1, 2])
+        parsed_ik = StateMachineAsset._parse_unk02_ik_entries(sm_rev.unk02_blob)
+        self.assertEqual(parsed_ik[0][4], [1, 2, 4])
+        self.assertEqual(parsed_ik[1][4], [3, 2, 4, -1])
+
+        anim_rev = AnimationAsset.from_bytes(pa_rev.records[1].payload)
+        self.assertEqual(anim_rev.bone_count, 5)
+        # utility_slot keyframe dropped; l_arm->2, head->4, sound preserved
+        self.assertEqual([e[2] for e in anim_rev.entries], [OLD_NAMES.index("l_arm"), OLD_NAMES.index("head"), None])
+        add_rev = AnimationAsset.from_bytes(pa_rev.records[2].payload)
+        self.assertEqual(add_rev.bone_count, 5)
+
+        # Idempotent re-check in reverse mode -> OK
+        r_rev2, rev2_out = process_patch_bytes(rev_bytes, "rev_idemp", self.gi, self.snaps, dry_run=True, reverse=True, lang="zh")
+        self.assertEqual(r_rev2.status, "OK")
+        self.assertIsNone(rev2_out)
+
+        # Round-trip back via forward mode -> restores 6-bone layout cleanly
+        r_fwd, fwd_bytes = process_patch_bytes(rev_bytes, "rev_then_fwd", self.gi, self.snaps, dry_run=False, reverse=False, lang="en")
+        self.assertEqual(r_fwd.status, "FIXED")
+        pa_fwd = PatchArchive.from_bytes(fwd_bytes)
+        self.assertEqual(AnimationAsset.from_bytes(pa_fwd.records[1].payload).bone_count, 6)
+        self.assertEqual(len(StateMachineAsset(pa_fwd.records[0].payload).blend_masks[0]), 6)
+
+    def test_reverse_stale_ik_custom_guard_and_zip(self) -> None:
+        new_poses = dict(OLD_POSES)
+        new_poses["utility_slot"] = NEW_EXTRA_POSE
+        new_hkik = _build_hkik_blob((4, 1, 4, 5), (3, 4, 5, -1))
+        stale_rev_sm = _build_sm_blob([FAKE_ANIM_NORM_ID, FAKE_ANIM_ADD_ID], [1.0, 0.5, 1.0, 1.0, 0.2], [1, 2], unk02_blob=new_hkik)
+        stale_patch = _pack_patch([(FAKE_SM_ID, SM_TYPE, stale_rev_sm), (FAKE_ANIM_NORM_ID, ANIM_TYPE, self.old_norm_anim)])
+
+        rep, healed = process_patch_bytes(stale_patch, "rev_stale_ik", self.gi, self.snaps, dry_run=False, reverse=True, lang="en")
+        self.assertEqual(rep.status, "FIXED")
+        sm_healed = StateMachineAsset(PatchArchive.from_bytes(healed).records[0].payload)
+        self.assertEqual([r[0] for r in sm_healed.ragdolls], [1, 2])
+        parsed_ik = StateMachineAsset._parse_unk02_ik_entries(sm_healed.unk02_blob)
+        self.assertEqual(parsed_ik[0][4], [1, 2, 4])
+        self.assertEqual(parsed_ik[1][4], [3, 2, 4, -1])
+        self.assertEqual(process_patch_bytes(healed, "rev_stale_ok", self.gi, self.snaps, dry_run=True, reverse=True, lang="en")[0].status, "OK")
+
+        # Custom .bones guard in reverse mode
+        new_anim = _build_anim_blob(NEW_NAMES, new_poses, [("l_arm", 0.5, [0.3, 1.4, 0.2])])
+        cust_new_patch = _pack_patch([(FAKE_BONES_ID, BONES_TYPE, _build_bones_blob(NEW_NAMES)), (FAKE_ANIM_NORM_ID, ANIM_TYPE, new_anim)])
+        g_rep, g_out = process_patch_bytes(cust_new_patch, "rev_guard", self.gi, self.snaps, reverse=True, lang="en")
+        self.assertEqual(g_rep.status, "WARNING")
+        self.assertIsNone(g_out)
+
+        # Reverse ZIP produces *_reversed.zip & CLI flag works
+        zpath = self.td / "sample_rev.zip"
+        new_sm = _build_sm_blob([FAKE_ANIM_NORM_ID], [1.0, 0.5, 0.0, 1.0, 1.0, 0.2], [1, 4], unk02_blob=new_hkik)
+        with zipfile.ZipFile(zpath, "w") as zf:
+            zf.writestr("pkg/9ba626afa44a3aa3.patch_0", _pack_patch([(FAKE_SM_ID, SM_TYPE, new_sm), (FAKE_ANIM_NORM_ID, ANIM_TYPE, new_anim)]))
+        zreps = fix_targets([zpath], self.gi, self.snaps, dry_run=False, backup_root=self.td / "bk", reverse=True, lang="en")
+        self.assertEqual(zreps[0].status, "FIXED")
+        zout = Path(zreps[0].output_path)
+        self.assertEqual(zout.name, "sample_rev_reversed.zip")
+        self.assertTrue(build_parser("en").parse_args(["--reverse", str(zpath)]).reverse)
+        self.assertIn("Reverse", build_parser("en").format_help())
+        self.assertIn("反向", build_parser("zh").format_help())
+
+        if os.name == "nt" or os.environ.get("DISPLAY"):
+            try:
+                from hd2_anim_fixer.gui import AnimFixerGUI
+                gui = AnimFixerGUI(game_data=self.game_data, lang="en", reverse=True)
+                try:
+                    self.assertTrue(gui._is_reverse())
+                    self.assertIn("Reverse", gui.btn_fix.cget("text"))
+                    gui.direction_var.set("forward")
+                    gui._apply_lang()
+                    self.assertFalse(gui._is_reverse())
+                    self.assertIn("Fix", gui.btn_fix.cget("text"))
+                finally:
+                    gui.root.destroy()
+            except Exception:
+                pass
 
 
 def _build_full_unit_with_gpu(
@@ -824,6 +946,69 @@ class Unit55AndOriginTests(unittest.TestCase):
             for c in range(3):
                 self.assertAlmostEqual(w_old[c], w_new[c], places=4)
                 self.assertAlmostEqual(wn_old[c], wn_new[c], places=2)
+
+    def test_reverse_unit_55_downgrade_and_roundtrip(self) -> None:
+        # Register synthetic new (86-bone) & old (85-bone) cha_avatar in GameIndex + snapshots with l_hand override
+        old_names = [nm for nm, _, _, _ in self.old_cha_nodes]
+        new_names = [nm for nm, _, _, _ in self.new_cha_nodes]
+        van_b = BonesData.from_bytes(_build_bones_blob(new_names))
+        self.gi.bones[f"{CHA_AVATAR_ID:016x}"] = {
+            "hashes": van_b.bone_hashes,
+            "names": van_b.bone_names,
+            "lods": van_b.lod_counts,
+        }
+        snaps = BoneSnapshotStore(self.td / "unit_rev_snaps.json")
+        snaps.add_bones_record(f"{CHA_AVATAR_ID:016x}", old_names, tag="old_cha")
+        lh_h = murmur32_hash("l_hand")
+        old_lh_lt = (1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, -0.65, 0.14, 0.21, 1.0, 1.0, 1.0, 0.0)
+        old_lh_mat = (1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, -0.65, 0.14, 1.21, 1.0)
+        snaps.data["skeletons"][f"{CHA_AVATAR_ID:016x}"][str(len(old_names))][0]["unit_node_overrides"] = {
+            f"{lh_h:08x}": {"lt16": list(old_lh_lt), "mat16": list(old_lh_mat)}
+        }
+
+        # New-version armor unit embedding attach_utility_slot (idx 6) and shifted l_hand (idx 7) + BoneInfo binding idx 6 -> should redirect cleanly to spine1 (5)
+        new_armor_nodes = list(self.new_cha_nodes) + [("g_helmet", 2, (0.0, 0.0, 0.0), (1.0, 1.0, 1.0))]
+        helmet_ti = len(new_armor_nodes) - 1
+        util_ti = new_names.index("attach_utility_slot")
+        lh_ti = new_names.index("l_hand")
+        spine_ti = new_names.index("spine1")
+        verts = [((0.0, 0.0, 0.0), (0.0, 0.0, 1.0)), ((0.1, 0.2, 0.3), (0.0, 1.0, 0.0))]
+        new_toc, new_gpu = _build_full_unit_with_gpu(
+            new_armor_nodes, [(0xAABBCC01, helmet_ti, 0, 2)], [spine_ti, util_ti, lh_ti], [verts]
+        )
+        mod_patch = _pack_patch([(self.armor_unit_id, UNIT_TYPE, new_toc)])
+
+        rep, rev_p, rev_g = process_patch_bundle(
+            mod_patch, "unit_rev", self.gi, snaps, gpu_bytes=new_gpu, dry_run=False, fix_origins=False, reverse=True, lang="en"
+        )
+        self.assertEqual(rep.status, "FIXED")
+        self.assertEqual(rep.fixed_units, 1)
+        self.assertIsNone(rev_g)
+
+        u_rev = UnitTocFile.from_bytes(PatchArchive.from_bytes(rev_p).records[0].payload)
+        self.assertNotIn(murmur32_hash("attach_utility_slot"), u_rev.name_hashes)
+        self.assertEqual(len(u_rev.name_hashes), len(new_armor_nodes) - 1)
+        new_lh_ti = u_rev.name_hashes.index(lh_h)
+        new_spine_ti = u_rev.name_hashes.index(murmur32_hash("spine1"))
+        self.assertAlmostEqual(u_rev.matrices_v16[new_lh_ti][12], -0.65, places=5)
+        self.assertAlmostEqual(u_rev.matrices_v16[new_lh_ti][13], 0.14, places=5)
+        self.assertAlmostEqual(u_rev.matrices_v16[new_lh_ti][14], 1.21, places=5)
+        # util_ti redirected onto spine1; BoneInfo length intact & inverse bind valid
+        self.assertEqual(u_rev.bone_infos[0].real_indices, [new_spine_ti, new_spine_ti, new_lh_ti])
+        m_mesh = st_to_mat4(u_rev.matrices_v16[u_rev.mesh_infos[0].transform_index])
+        expected_bi_lh = mat4_mul(mat4_inv(st_to_mat4(u_rev.matrices_v16[new_lh_ti])), m_mesh)
+        self.assertLess(mat4_max_diff(st_to_mat4(u_rev.bone_infos[0].bones_v16[2]), expected_bi_lh), 1e-5)
+
+        # Idempotence on already-downgraded unit
+        rep2, _ = process_patch_bytes(rev_p, "unit_rev_ok", self.gi, snaps, dry_run=True, fix_origins=False, reverse=True, lang="en")
+        self.assertEqual(rep2.status, "OK")
+
+        # Forward fix restores attach_utility_slot and shifted l_hand cleanly
+        rep3, fwd_p = process_patch_bytes(rev_p, "unit_rev_fwd", self.gi, snaps, dry_run=False, fix_origins=False, reverse=False, lang="en")
+        self.assertEqual(rep3.status, "FIXED")
+        u_fwd = UnitTocFile.from_bytes(PatchArchive.from_bytes(fwd_p).records[0].payload)
+        self.assertIn(murmur32_hash("attach_utility_slot"), u_fwd.name_hashes)
+        self.assertAlmostEqual(u_fwd.matrices_v16[u_fwd.name_hashes.index(lh_h)][12], -0.66, places=5)
 
 
 if __name__ == "__main__":

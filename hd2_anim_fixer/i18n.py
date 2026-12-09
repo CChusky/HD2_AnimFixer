@@ -93,6 +93,10 @@ STRINGS: Dict[str, Dict[str, str]] = {
         "zh": "Unit {uid}: 检测到旧版 55 骨架 (cha_avatar)，将升级为最新骨架 (+{added} 骨骼, 更新 {updated} 节点)",
         "en": "Unit {uid}: outdated 55 skeleton (cha_avatar) detected; migrating to current vanilla (+{added} bones, {updated} nodes updated)",
     },
+    "fix.unit_55_rev_detail": {
+        "zh": "Unit {uid}: 检测到新版 55 骨架 (cha_avatar)，将逆向回退为旧版骨架 (-{removed} 骨骼, 恢复 {restored} 节点)",
+        "en": "Unit {uid}: current 55 skeleton (cha_avatar) detected; downgrading to legacy layout (-{removed} bones, {restored} nodes restored)",
+    },
     "fix.unit_origin_detail": {
         "zh": "Unit {uid}: 检测到 {meshes} 处网格原点与原版不一致，将移动至原版原点 (平移/修正 {verts} 顶点并保真几何)",
         "en": "Unit {uid}: {meshes} mesh origin(s) differ from vanilla; aligning to vanilla origin ({verts} vertices transformed preserving geometry)",
@@ -105,6 +109,10 @@ STRINGS: Dict[str, Dict[str, str]] = {
         "zh": "已检查 {anims} 个动画、{sms} 个状态机、{units} 个模型 Unit：全部骨架与原点均与当前游戏版本一致，无需修复。",
         "en": "Checked {anims} animation(s), {sms} state machine(s), and {units} unit(s): all skeletons and origins match current game data.",
     },
+    "fix.all_matched_units_rev": {
+        "zh": "已检查 {anims} 个动画、{sms} 个状态机、{units} 个模型 Unit：无需执行反向降级（已为目标旧版骨架或无历史对照）。",
+        "en": "Checked {anims} animation(s), {sms} state machine(s), and {units} unit(s): no reverse downgrade needed (already legacy or no historical target).",
+    },
     "fix.bad_anim": {"zh": "动画 {id} 解析失败: {err}", "en": "Failed to parse animation {id}: {err}"},
     "fix.bad_sm": {"zh": "状态机 {id} 解析失败: {err}", "en": "Failed to parse state machine {id}: {err}"},
     "fix.unresolved_anims": {
@@ -115,17 +123,33 @@ STRINGS: Dict[str, Dict[str, str]] = {
         "zh": "已检查 {anims} 个动画、{sms} 个状态机：骨骼数量与当前游戏版本全部一致，无需修复。",
         "en": "Checked {anims} animation(s) and {sms} state machine(s): all bone counts match current game data.",
     },
+    "fix.all_matched_rev": {
+        "zh": "已检查 {anims} 个动画、{sms} 个状态机：无需执行反向降级（已为目标旧版骨架或无历史对照）。",
+        "en": "Checked {anims} animation(s) and {sms} state machine(s): no reverse downgrade needed (already legacy or no historical target).",
+    },
     "fix.custom_bones_guard": {
         "zh": "骨架 {bhx} 在本补丁内自带修改版 .bones ({old_cnt} 骨骼)，与当前原版 ({new_cnt} 骨骼) 不同；直接改动画会与其自带 .bones 冲突，已跳过（如需强制重映射请启用强制选项）。",
         "en": "Skeleton {bhx} has a custom overridden .bones ({old_cnt} bones) inside this patch vs vanilla ({new_cnt} bones); skipped to avoid breaking custom rig (use force option to override).",
+    },
+    "fix.custom_bones_guard_rev": {
+        "zh": "骨架 {bhx} 在本补丁内自带当前版本 .bones ({old_cnt} 骨骼)；直接反向降级动画会与其自带 .bones 冲突，已跳过（如需强制降级请启用强制选项）。",
+        "en": "Skeleton {bhx} has its own {old_cnt}-bone .bones inside this patch; skipped reverse downgrade to avoid breaking custom rig (use force option to override).",
     },
     "fix.how.override": {
         "zh": "用户指定的旧 .bones 精确匹配 (命中 {matched}/{old_cnt}, 移除 {removed})",
         "en": "Exact match via user-supplied old .bones ({matched}/{old_cnt} matched, {removed} removed)",
     },
+    "fix.how.rev_override": {
+        "zh": "用户指定的目标旧 .bones 精确匹配 (命中 {matched}/{old_cnt}, 移除 {removed}, 恢复槽位 {added})",
+        "en": "Exact match via user-supplied target .bones ({matched}/{old_cnt} matched, {removed} removed, {added} legacy slots)",
+    },
     "fix.how.snapshot": {
         "zh": "历史骨架快照精确匹配 ({old_cnt} → {new_cnt} 骨骼, 命中 {matched}, 新增 {added}, 移除 {removed})",
         "en": "Exact match via historical snapshot ({old_cnt} -> {new_cnt} bones, {matched} matched, {added} added, {removed} removed)",
+    },
+    "fix.how.rev_snapshot": {
+        "zh": "历史旧版快照逆向匹配 ({old_cnt} → {new_cnt} 骨骼, 命中 {matched}, 移除 {removed}, 恢复槽位 {added})",
+        "en": "Reverse match via historical snapshot ({old_cnt} -> {new_cnt} bones, {matched} matched, {removed} removed, {added} legacy slots)",
     },
     "fix.how.inferred": {
         "zh": "原版动画初始姿态自动推断匹配 (精确匹配率 {pct:.1f}%, 中位误差 {err:.4f})",
@@ -167,9 +191,10 @@ STRINGS: Dict[str, Dict[str, str]] = {
     },
     "cli.arg.gui": {"zh": "打开图形界面", "en": "Launch the graphical interface"},
     "cli.arg.check": {"zh": "仅检测不修改任何文件", "en": "Check only without modifying files"},
+    "cli.arg.reverse": {"zh": "反向模式：将当前新版原版骨架/动画/状态机/55模型逆向回退到历史旧版（如 91 → 90）", "en": "Reverse mode: downgrade current-version assets back to historical skeleton (e.g. 91 -> 90)"},
     "cli.arg.game_data": {"zh": "手动指定 Helldivers 2 data 目录", "en": "Path to Helldivers 2 `data` folder"},
-    "cli.arg.old_bones": {"zh": "可选：手动指定旧版 .bones 文件用于精确映射", "en": "Optional old .bones file for exact bone mapping"},
-    "cli.arg.zip_inplace": {"zh": "直接覆盖原 .zip（备份原文件），默认另存 *_fixed.zip", "en": "Overwrite source .zip in place (with backup) instead of writing *_fixed.zip"},
+    "cli.arg.old_bones": {"zh": "可选：手动指定旧版 .bones 文件用于精确映射（正向或反向目标骨架）", "en": "Optional legacy .bones file for exact bone mapping (forward source or reverse target)"},
+    "cli.arg.zip_inplace": {"zh": "直接覆盖原 .zip（备份原文件），默认另存 *_fixed.zip（反向模式为 *_reversed.zip）", "en": "Overwrite source .zip in place (with backup) instead of writing *_fixed.zip (*_reversed.zip in reverse mode)"},
     "cli.arg.force_custom": {"zh": "即使补丁自带修改版 .bones 也强制重映射动画", "en": "Force remap even if the patch overrides .bones itself"},
     "cli.arg.no_units": {"zh": "跳过模型 Unit 内嵌 55 骨架 (cha_avatar) 迁移", "en": "Skip migrating outdated 55 skeleton (cha_avatar) inside .unit files"},
     "cli.arg.no_origins": {"zh": "跳过模型 Unit 原版原点位置对齐修正", "en": "Skip reconfirming/aligning .unit mesh origins to vanilla"},
@@ -194,10 +219,20 @@ STRINGS: Dict[str, Dict[str, str]] = {
     # GUI
     "gui.title": {"zh": "Helldivers 2 动画/模型骨骼通用修复器 v1.2.0", "en": "Helldivers 2 Animation & Unit Skeleton Fixer v1.2.0"},
     "gui.lang_btn": {"zh": "语言: 中文 (切换 English)", "en": "Language: English (Switch 中文)"},
+    "gui.sec.mode": {"zh": "0. 转换模式", "en": "0. Conversion Mode"},
+    "gui.mode_dir.forward": {
+        "zh": "正向修复（旧版 90 骨 → 新版 91 骨：修复旧 Mod 以适配最新游戏）",
+        "en": "Forward Fix (Legacy 90 -> Current 91: update old mods for current game)",
+    },
+    "gui.mode_dir.reverse": {
+        "zh": "反向降级（新版 91 骨 → 旧版 90 骨：将新版资产转回旧版骨架）",
+        "en": "Reverse Downgrade (Current 91 -> Legacy 90: convert current assets back to old rig)",
+    },
     "gui.sec.game": {"zh": "1. 游戏本体 data 目录（自动读取最新原版骨骼）", "en": "1. Game `data` Folder (Auto-loads current vanilla skeletons)"},
     "gui.btn.browse": {"zh": "浏览...", "en": "Browse..."},
     "gui.btn.snapshot": {"zh": "保存当前游戏骨架快照", "en": "Snapshot Current Skeletons"},
     "gui.lbl.old_bones": {"zh": "可选旧版 .bones 覆盖:", "en": "Optional old .bones:"},
+    "gui.lbl.old_bones_rev": {"zh": "可选目标旧 .bones 覆盖:", "en": "Optional target old .bones:"},
     "gui.btn.pick_file": {"zh": "选择文件", "en": "Select File"},
     "gui.btn.clear": {"zh": "清除", "en": "Clear"},
     "gui.sec.targets": {"zh": "2. 待检测/修复的 Mod（可直接把文件夹 / .zip / *.patch_0 拖进窗口）", "en": "2. Target Mods (Drag & drop folders / .zip / *.patch_0 here)"},
@@ -212,11 +247,14 @@ STRINGS: Dict[str, Dict[str, str]] = {
     "gui.btn.open_backups": {"zh": "打开备份目录", "en": "Open Backups"},
     "gui.chk.dry_run": {"zh": "仅检测（不修改任何文件）", "en": "Check only (dry run)"},
     "gui.chk.zip_inplace": {"zh": "压缩包就地覆盖（否则生成 *_fixed.zip）", "en": "Overwrite .zip in-place (otherwise creates *_fixed.zip)"},
+    "gui.chk.zip_inplace_rev": {"zh": "压缩包就地覆盖（否则生成 *_reversed.zip）", "en": "Overwrite .zip in-place (otherwise creates *_reversed.zip)"},
     "gui.chk.force_custom": {"zh": "强制重映射自带 .bones 的补丁", "en": "Force remap patches with custom .bones"},
     "gui.chk.fix_units": {"zh": "更新旧版 55 骨架 (cha_avatar)", "en": "Update old 55 skeleton (cha_avatar)"},
+    "gui.chk.fix_units_rev": {"zh": "回退新版 55 骨架 (cha_avatar 91 → 90)", "en": "Downgrade new 55 skeleton (cha_avatar 91 -> 90)"},
     "gui.chk.fix_origins": {"zh": "对齐原版 Unit 原点位置", "en": "Align unit origins to vanilla"},
     "gui.btn.check": {"zh": "🔍 仅检测状态", "en": "🔍 Check Only"},
     "gui.btn.fix": {"zh": "🔧 一键备份并修复", "en": "🔧 Backup & Fix"},
+    "gui.btn.fix_rev": {"zh": "🔄 一键备份并反向转换", "en": "🔄 Backup & Reverse"},
     "gui.sec.log": {"zh": "3. 执行日志与修复结果", "en": "3. Execution Log & Results"},
     "gui.status.ready": {"zh": "就绪：请拖入 Mod 文件夹、.zip 压缩包或 *.patch_* 文件", "en": "Ready: Drop Mod folders, .zip archives, or *.patch_* files"},
     "gui.status.snap_busy": {"zh": "正在读取游戏数据并保存骨架快照...", "en": "Indexing game data and saving skeleton snapshot..."},
@@ -229,7 +267,9 @@ STRINGS: Dict[str, Dict[str, str]] = {
     "gui.log.snap_hdr": {"zh": "=== 保存当前游戏原版骨架快照 ===", "en": "=== Saving Current Vanilla Skeleton Snapshot ==="},
     "gui.log.summary_hdr": {"zh": "\n----- 处理汇总 -----", "en": "\n----- Summary -----"},
     "gui.mode.check": {"zh": "仅检测模式", "en": "Check Only"},
+    "gui.mode.check_rev": {"zh": "仅检测（反向 91 → 90）", "en": "Check Only (Reverse 91 -> 90)"},
     "gui.mode.fix": {"zh": "备份并修复模式", "en": "Backup & Fix"},
+    "gui.mode.fix_rev": {"zh": "备份并反向转换（91 → 90）", "en": "Backup & Reverse (91 -> 90)"},
     "gui.log.start": {"zh": "\n=== {mode} ({count} 个目标) ===", "en": "\n=== {mode} ({count} target(s)) ==="},
     "gui.dlg.no_game_title": {"zh": "缺少游戏目录", "en": "Missing Game Folder"},
     "gui.dlg.no_game_msg": {"zh": "请先选择有效的 Helldivers 2\\data 目录。", "en": "Please select a valid Helldivers 2 `data` folder first."},
@@ -239,6 +279,7 @@ STRINGS: Dict[str, Dict[str, str]] = {
     "gui.dlg.pick_files": {"zh": "选择 Mod 压缩包或补丁文件", "en": "Select Mod Archive or Patch Files"},
     "gui.dlg.pick_game": {"zh": "选择 Helldivers 2\\data 目录", "en": "Select Helldivers 2 `data` Folder"},
     "gui.dlg.pick_bones": {"zh": "选择旧版 .bones 文件（一般留空自动从快照匹配）", "en": "Select Old .bones File (leave blank for snapshot auto-match)"},
+    "gui.dlg.pick_bones_rev": {"zh": "选择目标旧版 .bones 文件（一般留空自动从快照匹配 90 骨）", "en": "Select Target Legacy .bones File (leave blank for snapshot 90-bone auto-match)"},
     "gui.dlg.err_bad_game": {"zh": "无效的游戏 data 目录: {p}", "en": "Invalid game data folder: {p}"},
 }
 
