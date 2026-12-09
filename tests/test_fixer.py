@@ -20,6 +20,7 @@ from hd2_anim_fixer.i18n import tr
 from hd2_anim_fixer.stingray import (
     ANIM_TYPE,
     BONES_TYPE,
+    CHA_AVATAR_ID,
     PATCH_MAGIC,
     SM_TYPE,
     UNIT_TYPE,
@@ -29,7 +30,15 @@ from hd2_anim_fixer.stingray import (
     PatchRecord,
     RawBoneInitialState,
     StateMachineAsset,
+    UnitTocFile,
+    encode_packed_oct_norm,
+    mat4_inv,
+    mat4_max_diff,
+    mat4_mul,
+    mat4_to_st,
+    mat4_transform_point,
     murmur32_hash,
+    st_to_mat4,
 )
 
 FAKE_UNIT_ID = 0x1111222233334444
@@ -391,9 +400,10 @@ class PortableFixerTests(unittest.TestCase):
             d2 = self.td / "drop_dir_2"
             d1.mkdir()
             d2.mkdir()
+            gui.root.update_idletasks()
             _send_drop(gui.root.winfo_id(), d1)
             _send_drop(gui.lbl_drop_hint.winfo_id(), d2)
-            gui.root.after(150, gui.root.destroy)
+            gui.root.after(350, gui.root.destroy)
             gui.run()
             self.assertEqual(gui.targets, [d1.resolve(), d2.resolve()])
             return
@@ -478,6 +488,342 @@ class PortableFixerTests(unittest.TestCase):
         ok_rep, ok_bytes = process_patch_bytes(healed_bytes, "healed_ik", self.gi, self.snaps, dry_run=True, lang="en")
         self.assertEqual(ok_rep.status, "OK")
         self.assertIsNone(ok_bytes)
+
+
+def _build_full_unit_with_gpu(
+    node_specs: List[Tuple[str, int, Tuple[float, float, float], Tuple[float, float, float]]],
+    mesh_specs: List[Tuple[int, int, int, int]],  # (mesh_id, tr_idx, lod_idx, nverts)
+    bone_real_indices: List[int],
+    raw_verts_per_mesh: List[List[Tuple[Tuple[float, float, float], Tuple[float, float, float]]]],
+    *,
+    bones_ref: int = 0,
+    sm_ref: int = 0,
+) -> Tuple[bytes, bytes]:
+    """Build a synthetic Stingray .unit TOC (with StreamInfo/MeshInfo/BoneInfo) + GPU vertex buffer."""
+    ntr = len(node_specs)
+    # Header (0x80)
+    light_off = 0x80
+    lod_off = light_off + 16
+    tr_off = lod_off + 16  # 16B lod_group_blob
+    tr_sz = 16 + 136 * ntr
+    tr_end = ((tr_off + tr_sz + 15) // 16) * 16
+    bi_off = tr_end
+
+    def _m16_from_pos_scale(pos, scale):
+        return (
+            scale[0], 0.0, 0.0, 0.0,
+            0.0, scale[1], 0.0, 0.0,
+            0.0, 0.0, scale[2], 0.0,
+            pos[0], pos[1], pos[2], 1.0,
+        )
+
+    matrices = [_m16_from_pos_scale(pos, scl) for _, _, pos, scl in node_specs]
+    # Build BoneInfo blocks (one per lod >= 0)
+    lods = sorted({m[2] for m in mesh_specs if m[2] >= 0})
+    bi_blocks = []
+    for lod in lods:
+        mi_for_lod = next(m for m in mesh_specs if m[2] == lod)
+        m_mesh = st_to_mat4(matrices[mi_for_lod[1]])
+        nb = len(bone_real_indices)
+        b_v16s = []
+        for bti in bone_real_indices:
+            m_bone = st_to_mat4(matrices[bti])
+            b_v16s.append(mat4_to_st(mat4_mul(mat4_inv(m_bone), m_mesh)))
+        buf = bytearray(struct.pack("<4I", nb, 16, 16 + 64 * nb, 16 + 64 * nb + 4 * nb))
+        for v16 in b_v16s:
+            buf.extend(struct.pack("<16f", *v16))
+        if nb:
+            buf.extend(struct.pack(f"<{nb}I", *bone_real_indices))
+        buf.extend(struct.pack("<III", 1, 12, nb))
+        if nb:
+            buf.extend(struct.pack(f"<{nb}I", *range(nb)))
+        bi_blocks.append(bytes(buf))
+
+    bi_hdr_sz = 4 + 4 * len(bi_blocks)
+    bi_body = bytearray()
+    bi_offs = []
+    for blk in bi_blocks:
+        bi_offs.append(bi_hdr_sz + len(bi_body))
+        bi_body.extend(blk)
+    bi_sec_end = ((bi_off + bi_hdr_sz + len(bi_body) + 15) // 16) * 16
+    si_off = bi_sec_end
+
+    # StreamInfo + MeshInfo + Materials (only when mesh_specs is non-empty)
+    gpu = bytearray()
+    if mesh_specs:
+        v_offsets = []
+        cur_v = 0
+        for mesh_idx, (_, _, _, nv) in enumerate(mesh_specs):
+            v_offsets.append(cur_v)
+            for p, nrm in raw_verts_per_mesh[mesh_idx]:
+                gpu.extend(struct.pack("<4B", 255, 255, 255, 255))
+                gpu.extend(struct.pack("<3f", *p))
+                gpu.extend(struct.pack("<I", encode_packed_oct_norm(*nrm)))
+            cur_v += nv
+
+        stride = 20
+        vb_sz = len(gpu)
+        si_blk = bytearray(432)
+        struct.pack_into("<IIIQ", si_blk, 8, 5, 4, 0, 0)
+        struct.pack_into("<IIIQ", si_blk, 28, 0, 2, 0, 0)
+        struct.pack_into("<IIIQ", si_blk, 48, 1, 30, 0, 0)
+        struct.pack_into("<Q", si_blk, 328, 3)
+        struct.pack_into("<QQIIQQ", si_blk, 336, 1, 0, cur_v, stride, 0, 0)
+        struct.pack_into("<4I", si_blk, 416, 0, vb_sz, vb_sz, 0)
+        si_sec = struct.pack("<IIII", 1, 16, mesh_specs[0][0], 0) + bytes(si_blk)
+        mi_off = si_off + len(si_sec)
+
+        nm = len(mesh_specs)
+        mi_hdr_sz = 4 + 4 * nm + 4 * nm
+        mi_body = bytearray()
+        mi_offs = []
+        for idx, (mid, ti, lod, nv) in enumerate(mesh_specs):
+            mi_offs.append(mi_hdr_sz + len(mi_body))
+            m_blk = bytearray(128 + 4 + 24)
+            struct.pack_into("<I", m_blk, 40, mid)
+            struct.pack_into("<IIiI", m_blk, 48, ti, 0, lod, 0)
+            struct.pack_into("<IIQII", m_blk, 104, 1, 128, 0, 1, 132)
+            struct.pack_into("<I", m_blk, 128, 155175220)
+            struct.pack_into("<6I", m_blk, 132, 0, v_offsets[idx], nv, 0, 0, 0)
+            mi_body.extend(m_blk)
+
+        mi_sec = struct.pack(f"<I{nm}I{nm}I", nm, *mi_offs, *[m[0] for m in mesh_specs]) + bytes(mi_body)
+        mat_off = mi_off + len(mi_sec)
+        mat_sec = struct.pack("<IIQ", 1, 155175220, 0x12345678)
+        end_off = mat_off + len(mat_sec)
+    else:
+        si_off = 0
+        si_sec = b""
+        mi_off = 0
+        mi_sec = b""
+        mat_off = 0
+        mat_sec = b""
+        nm = 0
+        end_off = bi_sec_end
+
+    toc = bytearray(end_off + 8)
+    struct.pack_into("<QQQQQII", toc, 0, 0, bones_ref, 0, 0, sm_ref, 0, 10800438)
+    struct.pack_into("<5I", toc, 0x30, lod_off, tr_off, light_off, 0, 0)
+    struct.pack_into("<7I", toc, 0x4C, 0, 0, 0, bi_off, si_off, end_off, mi_off)
+    struct.pack_into("<QI", toc, 0x68, 0, mat_off)
+
+    # TransformInfo
+    struct.pack_into("<I", toc, tr_off, ntr)
+    for i, (name, par, pos, scl) in enumerate(node_specs):
+        pmat = st_to_mat4(matrices[par]) if par != i else [[1.0 if r == c else 0.0 for c in range(4)] for r in range(4)]
+        loc_m = mat4_mul(mat4_inv(pmat), st_to_mat4(matrices[i]))
+        lt = (
+            loc_m[0][0], loc_m[1][0], loc_m[2][0],
+            loc_m[0][1], loc_m[1][1], loc_m[2][1],
+            loc_m[0][2], loc_m[1][2], loc_m[2][2],
+            loc_m[0][3], loc_m[1][3], loc_m[2][3],
+            scl[0], scl[1], scl[2], 0.0,
+        )
+        struct.pack_into("<16f", toc, tr_off + 16 + 64 * i, *lt)
+        struct.pack_into("<16f", toc, tr_off + 16 + 64 * ntr + 64 * i, *matrices[i])
+        struct.pack_into("<HH", toc, tr_off + 16 + 128 * ntr + 4 * i, 1 if i > 0 else 0, par)
+        struct.pack_into("<I", toc, tr_off + 16 + 132 * ntr + 4 * i, murmur32_hash(name))
+
+    struct.pack_into(f"<I{len(bi_offs)}I", toc, bi_off, len(bi_blocks), *bi_offs)
+    toc[bi_off + bi_hdr_sz : bi_off + bi_hdr_sz + len(bi_body)] = bi_body
+    if mesh_specs:
+        toc[si_off : si_off + len(si_sec)] = si_sec
+        toc[mi_off : mi_off + len(mi_sec)] = mi_sec
+        toc[mat_off : mat_off + len(mat_sec)] = mat_sec
+    struct.pack_into("<Q", toc, end_off, nm)
+    return bytes(toc), bytes(gpu)
+
+
+class Unit55AndOriginTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.td = Path(self._tmp.name)
+        self.game_data = self.td / "game" / "data"
+        self.game_data.mkdir(parents=True)
+
+        # Build synthetic 90-bone-like (>=82 nodes) cha_avatar (new=86 bones with attach_utility_slot)
+        self.old_cha_nodes = [
+            ("StingrayEntityRoot", 0, (0.0, 0.0, 0.0), (1.0, 1.0, 1.0)),
+            ("FbxAxisSystem_ConvertNode", 0, (0.0, 0.0, 0.0), (1.0, 1.0, 1.0)),
+            ("cha_avatar", 1, (0.0, 0.0, 0.0), (1.0, 1.0, 1.0)),
+            ("skeleton", 2, (0.0, 0.0, 0.0), (1.0, 1.0, 1.0)),
+            ("root", 3, (0.0, 0.0, 0.0), (1.0, 1.0, 1.0)),
+            ("spine1", 4, (0.0, 0.0, 1.0), (1.0, 1.0, 1.0)),
+            ("l_hand", 5, (-0.65, 0.14, 1.21), (1.0, 1.0, 1.0)),
+        ] + [(f"extra_bone_{k}", 4, (0.01 * k, 0.0, 0.5), (1.0, 1.0, 1.0)) for k in range(79)]
+
+        self.new_cha_nodes = list(self.old_cha_nodes)
+        # Insert attach_utility_slot under spine1 (idx=5) and shift l_hand!
+        self.new_cha_nodes[6] = ("l_hand", 5, (-0.66, 0.15, 1.22), (1.0, 1.0, 1.0))
+        self.new_cha_nodes.insert(6, ("attach_utility_slot", 5, (0.04, -0.15, 1.11), (1.0, 1.0, 1.0)))
+        # Fix parents after insertion
+        fixed_new = []
+        for idx, (nm, par, pos, scl) in enumerate(self.new_cha_nodes):
+            fixed_new.append((nm, par, pos, scl))
+        self.new_cha_nodes = fixed_new
+
+        cha_toc, _ = _build_full_unit_with_gpu(self.new_cha_nodes, [], [], [])
+        self.armor_unit_id = 0x5555666677778888
+        van_armor_nodes = [
+            ("StingrayEntityRoot", 0, (0.0, 0.0, 0.0), (1.0, 1.0, 1.0)),
+            ("FbxAxisSystem_ConvertNode", 0, (0.0, 0.0, 0.0), (1.0, 1.0, 1.0)),
+            ("game_mesh", 1, (0.0, 0.0, 0.0), (1.0, 1.0, 1.0)),
+            ("g_helmet", 2, (0.0, 0.0, 0.0), (100.0, 100.0, 100.0)),
+        ]
+        van_armor_toc, _ = _build_full_unit_with_gpu(
+            van_armor_nodes,
+            [(0xAABBCC01, 3, 0, 2)],
+            [0],
+            [[((0.0, 0.0, 0.0), (0.0, 0.0, 1.0)), ((0.01, 0.02, 0.03), (0.0, 1.0, 0.0))]],
+        )
+        pkg_bytes = _pack_patch([(CHA_AVATAR_ID, UNIT_TYPE, cha_toc), (self.armor_unit_id, UNIT_TYPE, van_armor_toc)])
+        (self.game_data / "9ba626afa44a3aa3").write_bytes(pkg_bytes)
+        bd = bytearray([0x17] * (0x10 + 0x33))
+        struct.pack_into("<II", bd, 0, 1, 1)
+        bd[0x10 : 0x10 + len("9ba626afa44a3aa3")] = b"9ba626afa44a3aa3"
+        (self.game_data / "bundle_database.data").write_bytes(bytes(bd))
+        self.gi = GameIndex(self.game_data, force_rebuild=True, lang="en")
+        self.snaps = BoneSnapshotStore(self.td / "snaps.json")
+
+    def tearDown(self) -> None:
+        self.gi.close()
+        self._tmp.cleanup()
+
+    def test_unit_55_and_origin_pipeline_folder_and_zip(self) -> None:
+        # Build mod unit with old 86-bone cha_avatar + shifted origin [0.0, 0.16, 1.76] & scale 100
+        mod_nodes = [
+            ("StingrayEntityRoot", 0, (0.0, 0.0, 0.0), (1.0, 1.0, 1.0)),
+            ("FbxAxisSystem_ConvertNode", 0, (0.0, 0.0, 0.0), (1.0, 1.0, 1.0)),
+            ("armor_test_1", 1, (0.0, 0.0, 0.0), (1.0, 1.0, 1.0)),
+            ("skeleton", 2, (0.0, 0.0, 0.0), (1.0, 1.0, 1.0)),
+            ("root", 3, (0.0, 0.0, 0.0), (1.0, 1.0, 1.0)),
+            ("spine1", 4, (0.0, 0.0, 1.0), (1.0, 1.0, 1.0)),
+            ("l_hand", 5, (-0.65, 0.14, 1.21), (1.0, 1.0, 1.0)),
+            ("g_helmet", 2, (0.0, 0.16, 1.76), (100.0, 100.0, 100.0)),
+        ] + [(f"extra_bone_{k}", 4, (0.01 * k, 0.0, 0.5), (1.0, 1.0, 1.0)) for k in range(79)]
+        # Verify lossless roundtrip first
+        mod_verts = [((0.0, 0.0, 0.0), (0.0, 0.0, 1.0)), ((0.005, 0.002, -0.001), (0.0, 1.0, 0.0))]
+        mod_toc, mod_gpu = _build_full_unit_with_gpu(mod_nodes, [(0xAABBCC01, 7, 0, 2)], [5, 6], [mod_verts])
+        self.assertEqual(UnitTocFile.from_bytes(mod_toc).to_bytes(), mod_toc)
+
+        mod_patch = _pack_patch([(self.armor_unit_id, UNIT_TYPE, mod_toc)])
+        mod_dir = self.td / "mod_pack"
+        mod_dir.mkdir()
+        pfile = mod_dir / "9ba626afa44a3aa3.patch_0"
+        gfile = mod_dir / "9ba626afa44a3aa3.patch_0.gpu_resources"
+        pfile.write_bytes(mod_patch)
+        gfile.write_bytes(mod_gpu)
+
+        # Also pack into a zip
+        zpath = self.td / "mod_pack.zip"
+        with zipfile.ZipFile(zpath, "w") as zf:
+            zf.writestr("Armor/9ba626afa44a3aa3.patch_0", mod_patch)
+            zf.writestr("Armor/9ba626afa44a3aa3.patch_0.gpu_resources", mod_gpu)
+
+        # Missing gpu_resources guard test
+        nogpu_rep, nogpu_out = process_patch_bytes(mod_patch, "nogpu", self.gi, self.snaps, dry_run=False, lang="en")
+        self.assertEqual(nogpu_rep.status, "FIXED")  # 55 skeleton still updated
+        self.assertTrue(any("gpu_resources" in w for w in nogpu_rep.warnings))
+        self.assertEqual(nogpu_rep.fixed_origins, 0)
+
+        # Fix folder
+        bdir = self.td / "bk"
+        reps = fix_targets([mod_dir], self.gi, self.snaps, dry_run=False, backup_root=bdir, lang="en")
+        self.assertEqual(reps[0].status, "FIXED")
+        self.assertEqual(reps[0].fixed_units, 1)
+        self.assertEqual(reps[0].fixed_origins, 1)
+
+        # Verify updated TOC + GPU world coordinates + BoneInfo inverse bind pose!
+        pa = PatchArchive.from_bytes(pfile.read_bytes())
+        u_fixed = UnitTocFile.from_bytes(pa.records[0].payload)
+        self.assertIn(murmur32_hash("attach_utility_slot"), u_fixed.name_hashes)
+        # g_helmet moved to [0, 0, 0] scale 100
+        g_ti = u_fixed.mesh_infos[0].transform_index
+        m_fix_mesh = st_to_mat4(u_fixed.matrices_v16[g_ti])
+        self.assertAlmostEqual(m_fix_mesh[0][3], 0.0, places=5)
+        self.assertAlmostEqual(m_fix_mesh[1][3], 0.0, places=5)
+        self.assertAlmostEqual(m_fix_mesh[2][3], 0.0, places=5)
+        # l_hand shifted to (-0.66, 0.15, 1.22)
+        lh_ti = u_fixed.name_hashes.index(murmur32_hash("l_hand"))
+        self.assertIn(lh_ti, u_fixed.bone_infos[0].real_indices)
+        m_lh = st_to_mat4(u_fixed.matrices_v16[lh_ti])
+        self.assertAlmostEqual(m_lh[0][3], -0.66, places=5)
+        # Check BoneInfo[0].bones[1] == (inv(M_lh) @ M_mesh)
+        expected_bi = mat4_mul(mat4_inv(m_lh), m_fix_mesh)
+        self.assertLess(mat4_max_diff(st_to_mat4(u_fixed.bone_infos[0].bones_v16[1]), expected_bi), 1e-5)
+
+        # Check world positions of shifted vertices match original world positions AND normal bytes untouched!
+        orig_m = st_to_mat4(UnitTocFile.from_bytes(mod_toc).matrices_v16[7])
+        new_gpu = gfile.read_bytes()
+        for vi, (orig_p, _) in enumerate(mod_verts):
+            w_old = mat4_transform_point(orig_m, orig_p)
+            new_p = struct.unpack_from("<3f", new_gpu, vi * 20 + 4)
+            w_new = mat4_transform_point(m_fix_mesh, new_p)
+            for c in range(3):
+                self.assertAlmostEqual(w_old[c], w_new[c], places=4)
+            self.assertEqual(mod_gpu[vi * 20 + 16 : vi * 20 + 20], new_gpu[vi * 20 + 16 : vi * 20 + 20])
+
+        # Idempotence on folder
+        recheck = fix_targets([mod_dir], self.gi, self.snaps, dry_run=True, backup_root=bdir, lang="en")
+        self.assertEqual(recheck[0].status, "OK")
+
+        # Fix ZIP and verify *_fixed.zip contains patched .patch_0 and .gpu_resources
+        zreps = fix_targets([zpath], self.gi, self.snaps, dry_run=False, backup_root=bdir, lang="en")
+        self.assertEqual(zreps[0].status, "FIXED")
+        zout = Path(zreps[0].output_path)
+        self.assertTrue(zout.exists())
+        with zipfile.ZipFile(zout, "r") as zf:
+            zpatch = PatchArchive.from_bytes(zf.read("Armor/9ba626afa44a3aa3.patch_0"))
+            zgpu = zf.read("Armor/9ba626afa44a3aa3.patch_0.gpu_resources")
+            self.assertEqual(zpatch.records[0].payload, pa.records[0].payload)
+            self.assertEqual(zgpu, new_gpu)
+
+    def test_rotated_origin_updates_normals_and_world_pos(self) -> None:
+        from hd2_anim_fixer.stingray import decode_packed_oct_norm, mat4_transform_dir
+
+        mod_nodes = [
+            ("StingrayEntityRoot", 0, (0.0, 0.0, 0.0), (1.0, 1.0, 1.0)),
+            ("FbxAxisSystem_ConvertNode", 0, (0.0, 0.0, 0.0), (1.0, 1.0, 1.0)),
+            ("game_mesh", 1, (0.0, 0.0, 0.0), (1.0, 1.0, 1.0)),
+            ("g_helmet", 2, (0.5, -0.2, 1.0), (1.0, 1.0, 1.0)),
+        ]
+        mod_verts = [((1.0, 0.0, 0.0), (1.0, 0.0, 0.0)), ((0.0, 2.0, 0.0), (0.0, 1.0, 0.0))]
+        mod_toc, mod_gpu = _build_full_unit_with_gpu(mod_nodes, [(0xAABBCC01, 3, 0, 2)], [0], [mod_verts])
+        u = UnitTocFile.from_bytes(mod_toc)
+        # Rotate g_helmet (idx 3) 90 degrees around Z in Stingray matrix
+        rot90_st = (
+            0.0, 1.0, 0.0, 0.0,
+            -1.0, 0.0, 0.0, 0.0,
+            0.0, 0.0, 1.0, 0.0,
+            0.5, -0.2, 1.0, 1.0,
+        )
+        u.matrices_v16[3] = rot90_st
+        mod_toc_rot = u.to_bytes()
+        mod_patch = _pack_patch([(self.armor_unit_id, UNIT_TYPE, mod_toc_rot)])
+
+        van_u = self.gi.get_vanilla_unit(f"{self.armor_unit_id:016x}")
+        self.assertIsNotNone(van_u)
+        m_old = st_to_mat4(rot90_st)
+        m_van = st_to_mat4(van_u.matrices_v16[van_u.mesh_infos[0].transform_index])
+
+        from hd2_anim_fixer.fixer import process_patch_bundle
+
+        rep, out_p, out_g = process_patch_bundle(
+            mod_patch, "rot_unit", self.gi, self.snaps, gpu_bytes=mod_gpu, dry_run=False, lang="en"
+        )
+        self.assertEqual(rep.status, "FIXED")
+        self.assertEqual(rep.fixed_origins, 1)
+        self.assertIsNotNone(out_g)
+        for vi, (vp, vn) in enumerate(mod_verts):
+            w_old = mat4_transform_point(m_old, vp)
+            wn_old = mat4_transform_dir(m_old, vn)
+            new_p = struct.unpack_from("<3f", out_g, vi * 20 + 4)
+            new_n = decode_packed_oct_norm(struct.unpack_from("<I", out_g, vi * 20 + 16)[0])
+            w_new = mat4_transform_point(m_van, new_p)
+            wn_new = mat4_transform_dir(m_van, new_n)
+            for c in range(3):
+                self.assertAlmostEqual(w_old[c], w_new[c], places=4)
+                self.assertAlmostEqual(wn_old[c], wn_new[c], places=2)
 
 
 if __name__ == "__main__":

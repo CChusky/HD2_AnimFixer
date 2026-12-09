@@ -6,7 +6,10 @@
 
 ## 核心特性
 
-- **不依赖 Blender，纯 Python 二进制直读直写**：基于 `Python 3.10+` 与 `lz4` 直接读取当前游戏目录的 `bundles.nxa` / `bundle_database.data` 精简包以及 Mod 补丁 `*.patch_*`。
+- **无需安装 Blender / HD2SDK，纯 Python 二进制直读直写**：基于 `Python 3.10+` 与 `lz4` 直接读取当前游戏目录的 `bundles.nxa` / `bundle_database.data` 精简包以及 Mod 补丁 `*.patch_*` 与 `.gpu_resources`。
+- **模型 `.unit` 旧版 55 骨架 (`cha_avatar`) 升级与原版原点对齐**：
+  - 自动识别内嵌旧版 `cha_avatar`（`5556372446766824087` / `0x4d1c334d294dfa97`）骨骼树的护甲/素体 `.unit`，自动补入新版新增骨骼（如 `attach_utility_slot`）、同步变化节点变换与层级、重映射 `MeshInfo.TransformIndex` / `BoneInfo.RealIndices` / 灯光绑定索引并重算 `BoneInfo.Bones` 逆绑定矩阵。
+  - 自动对比 Mod 中每个 `.unit` 与游戏原版对应 `.unit` 的网格原点位置；若不一致，将原点移回原版原点并同步修正 `.gpu_resources` 顶点坐标（纯平移时法线/UV/权重逐字节零损保留）及逆绑定矩阵，确保游戏内世界空间几何不变。
 - **自动识别动画所属骨架**：遍历本机最新原版状态机与 Unit 引用（`.state_machine → .unit → .bones`），自动判断补丁中每个 `.animation` 对应的目标骨架并缓存索引。
 - **无损迁移关键帧与关联状态机**：原样保留压缩（`type=1/2/3`）和未压缩（`subtype=4/5/6`）关键帧字节，仅更新骨骼数量并重排 `initial_bone_states` 与关键帧骨骼索引：
   - 完整保留音效触发事件（`type=0, subtype=2`），不破坏换弹音效；

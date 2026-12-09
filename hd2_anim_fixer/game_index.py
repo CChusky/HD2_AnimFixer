@@ -24,6 +24,7 @@ from .stingray import (
     SlimArchiveReader,
     StateMachineAsset,
     UnitHeaderInfo,
+    UnitTocFile,
     extract_sm_animation_ids,
     murmur32_hash,
 )
@@ -156,6 +157,7 @@ class GameIndex:
             "anim": {},
         }
         self._rest_cache: Dict[str, Dict[int, Tuple[List[float], List[float], List[float]]]] = {}
+        self._unit_cache: Dict[str, UnitTocFile] = {}
         self._load_or_build(progress_cb, force_rebuild=force_rebuild)
 
     def close(self) -> None:
@@ -317,6 +319,17 @@ class GameIndex:
         if not blob:
             return None
         return StateMachineAsset(blob)
+
+    def get_vanilla_unit(self, unit_id_hex: str) -> Optional[UnitTocFile]:
+        cached = self._unit_cache.get(unit_id_hex)
+        if cached is not None:
+            return cached
+        blob = self.get_asset_bytes("unit", unit_id_hex)
+        if not blob:
+            return None
+        u = UnitTocFile.from_bytes(blob)
+        self._unit_cache[unit_id_hex] = u
+        return u
 
     def get_unit_rest_poses(self, bones_id_hex: str) -> Dict[int, Tuple[List[float], List[float], List[float]]]:
         if bones_id_hex in self._rest_cache:

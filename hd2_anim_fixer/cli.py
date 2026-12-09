@@ -24,6 +24,8 @@ def format_report(rep: PatchFixReport, lang: Optional[str] = None) -> str:
             total=rep.total_anims,
             fixed=rep.fixed_anims,
             sms=rep.fixed_sms,
+            units=f"{rep.fixed_units}/{rep.total_units}",
+            origins=rep.fixed_origins,
         )
     ]
     for d in rep.details:
@@ -61,6 +63,8 @@ def build_parser(lang: str) -> argparse.ArgumentParser:
     p.add_argument("--old-bones", type=Path, default=None, help=tr("cli.arg.old_bones", lang=lang))
     p.add_argument("--zip-in-place", action="store_true", help=tr("cli.arg.zip_inplace", lang=lang))
     p.add_argument("--force-custom-bones", action="store_true", help=tr("cli.arg.force_custom", lang=lang))
+    p.add_argument("--no-units", dest="fix_units", action="store_false", default=True, help=tr("cli.arg.no_units", lang=lang))
+    p.add_argument("--no-origins", dest="fix_origins", action="store_false", default=True, help=tr("cli.arg.no_origins", lang=lang))
     p.add_argument("--allow-low-confidence", action="store_true", help=tr("cli.arg.allow_low", lang=lang))
     p.add_argument("--snapshot", action="store_true", help=tr("cli.arg.snapshot", lang=lang))
     p.add_argument("--rebuild-index", action="store_true", help=tr("cli.arg.rebuild", lang=lang))
@@ -116,6 +120,8 @@ def main(argv: Optional[List[str]] = None) -> int:
             old_bones_path=args.old_bones,
             force_custom_bones=args.force_custom_bones,
             allow_low_confidence=args.allow_low_confidence,
+            fix_units=args.fix_units,
+            fix_origins=args.fix_origins,
             zip_in_place=args.zip_in_place,
             progress_cb=print,
             lang=lang,

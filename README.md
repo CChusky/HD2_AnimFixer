@@ -6,7 +6,10 @@ A lossless, Blender-free binary fixer for **Helldivers 2** mods whose animations
 
 ## Features
 
-- **Zero-dependency Stingray binary pipeline**: Directly reads Helldivers 2 `.nxa` slim archives (`bundles.nxa`, `bundle_database.data`, and loose bundles) plus mod `.patch_*` TOC bundles in pure Python + `lz4` — no Blender installation needed.
+- **Zero-dependency Stingray binary pipeline**: Directly reads Helldivers 2 `.nxa` slim archives (`bundles.nxa`, `bundle_database.data`, and loose bundles) plus mod `.patch_*` + `.gpu_resources` bundles in pure Python + `lz4` — no Blender or HD2SDK installation needed.
+- **Model `.unit` `cha_avatar` ("55 skeleton") migration & origin reconfirmation**:
+  - Automatically detects armor/model `.unit` files embedding an outdated `cha_avatar` (`5556372446766824087` / `0x4d1c334d294dfa97`) hierarchy, inserts newly added vanilla bones (such as `attach_utility_slot`), updates changed transforms/matrices/parents, remaps `MeshInfo.TransformIndex` / `BoneInfo.RealIndices` / `LightList`, and recomputes `BoneInfo.Bones` inverse bind pose matrices.
+  - Compares each `.unit`'s mesh origins against its corresponding vanilla `.unit` in game data; whenever an origin disagrees with vanilla, moves the origin back to vanilla while preserving world-space geometry in `.gpu_resources` (leaving normals/UVs/weights bit-for-bit intact on pure translations) and keeping inverse bind matrices consistent.
 - **Automatic skeleton resolution**: Maps every `.animation` and `.state_machine` asset in a mod back to its target vanilla `.bones` via `state_machine -> unit -> bones` links in the installed game files, and caches the game index per build.
 - **Lossless remapping**: Preserves compressed (`type=1/2/3`) and uncompressed (`subtype=4/5/6`) keyframe payloads verbatim while updating bone counts and remapping `initial_bone_states` + keyframe bone indices:
   - Preserves sound trigger events (`type=0, subtype=2`) untouched.

@@ -183,6 +183,8 @@ class AnimFixerGUI:
         self.dry_run_var = tk.BooleanVar(value=False)
         self.zip_inplace_var = tk.BooleanVar(value=False)
         self.force_custom_var = tk.BooleanVar(value=False)
+        self.fix_units_var = tk.BooleanVar(value=True)
+        self.fix_origins_var = tk.BooleanVar(value=True)
         self.status_var = tk.StringVar(value="")
 
         self._build_ui()
@@ -269,6 +271,13 @@ class AnimFixerGUI:
         self.chk_force = ttk.Checkbutton(opt, variable=self.force_custom_var)
         self.chk_force.pack(side="left")
 
+        opt2 = ttk.Frame(self.root)
+        opt2.pack(fill="x", padx=10, pady=(0, 4))
+        self.chk_units = ttk.Checkbutton(opt2, variable=self.fix_units_var)
+        self.chk_units.pack(side="left")
+        self.chk_origins = ttk.Checkbutton(opt2, variable=self.fix_origins_var)
+        self.chk_origins.pack(side="left", padx=12)
+
         act = ttk.Frame(self.root)
         act.pack(fill="x", padx=10, pady=2)
         self.btn_check = ttk.Button(act, command=lambda: self._start_fix(force_dry=True))
@@ -302,6 +311,8 @@ class AnimFixerGUI:
         self.chk_dry.configure(text=self._t("gui.chk.dry_run"))
         self.chk_zip_ip.configure(text=self._t("gui.chk.zip_inplace"))
         self.chk_force.configure(text=self._t("gui.chk.force_custom"))
+        self.chk_units.configure(text=self._t("gui.chk.fix_units"))
+        self.chk_origins.configure(text=self._t("gui.chk.fix_origins"))
         self.btn_check.configure(text=self._t("gui.btn.check"))
         self.btn_fix.configure(text=self._t("gui.btn.fix"))
         self.frm_log.configure(text=self._t("gui.sec.log"))
@@ -420,6 +431,8 @@ class AnimFixerGUI:
         old_b = Path(self.old_bones_var.get().strip()) if self.old_bones_var.get().strip() else None
         zip_ip = self.zip_inplace_var.get()
         force_cb = self.force_custom_var.get()
+        fix_u = self.fix_units_var.get()
+        fix_o = self.fix_origins_var.get()
         targets_copy = list(self.targets)
 
         self._set_busy(True, "gui.status.work_busy")
@@ -440,6 +453,8 @@ class AnimFixerGUI:
                         dry_run=dry,
                         old_bones_path=old_b,
                         force_custom_bones=force_cb,
+                        fix_units=fix_u,
+                        fix_origins=fix_o,
                         zip_in_place=zip_ip,
                         progress_cb=lambda m: self.queue.put(("log", m)),
                         lang=lang,

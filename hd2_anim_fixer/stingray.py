@@ -18,6 +18,9 @@ BONES_TYPE = 0x18DEAD01056B72E9
 SM_TYPE = 0xA486D4045106165C
 ANIM_TYPE = 0x931E336D7646CC26
 
+CHA_AVATAR_ID = 0x4D1C334D294DFA97
+CHA_AVATAR_ID_HEX = "4d1c334d294dfa97"
+
 PATCH_MAGIC = 0xF0000011
 DSAR_MAGIC = 0x52415344
 
@@ -1029,3 +1032,881 @@ class SlimArchiveReader:
                     break
             out[(st, sz)] = bytes(parts)
         return out
+
+
+# ---------------------------------------------------------------------------
+# Pure-Python 4x4 Matrix, Octahedral Normal & Stingray .unit TOC/GPU Codec
+# ---------------------------------------------------------------------------
+
+def st_to_mat4(v16: Sequence[float]) -> List[List[float]]:
+    """Convert Stingray 16-float row-major matrix to column-vector 4x4 matrix (ToBlenderMatrix)."""
+    return [
+        [float(v16[0]), float(v16[4]), float(v16[8]), float(v16[12])],
+        [float(v16[1]), float(v16[5]), float(v16[9]), float(v16[13])],
+        [float(v16[2]), float(v16[6]), float(v16[10]), float(v16[14])],
+        [float(v16[3]), float(v16[7]), float(v16[11]), float(v16[15])],
+    ]
+
+
+def mat4_to_st(m: Sequence[Sequence[float]]) -> Tuple[float, ...]:
+    """Convert column-vector 4x4 matrix back to Stingray 16-float tuple."""
+    return (
+        float(m[0][0]), float(m[1][0]), float(m[2][0]), float(m[3][0]),
+        float(m[0][1]), float(m[1][1]), float(m[2][1]), float(m[3][1]),
+        float(m[0][2]), float(m[1][2]), float(m[2][2]), float(m[3][2]),
+        float(m[0][3]), float(m[1][3]), float(m[2][3]), float(m[3][3]),
+    )
+
+
+def mat4_mul(a: Sequence[Sequence[float]], b: Sequence[Sequence[float]]) -> List[List[float]]:
+    return [
+        [
+            a[r][0] * b[0][c] + a[r][1] * b[1][c] + a[r][2] * b[2][c] + a[r][3] * b[3][c]
+            for c in range(4)
+        ]
+        for r in range(4)
+    ]
+
+
+def mat4_inv(m: Sequence[Sequence[float]]) -> List[List[float]]:
+    """General 4x4 Gauss-Jordan matrix inverse."""
+    aug = [list(m[r]) + [1.0 if r == c else 0.0 for c in range(4)] for r in range(4)]
+    for col in range(4):
+        piv = max(range(col, 4), key=lambda r: abs(aug[r][col]))
+        if abs(aug[piv][col]) < 1e-12:
+            raise ValueError("Singular 4x4 matrix")
+        if piv != col:
+            aug[col], aug[piv] = aug[piv], aug[col]
+        div = aug[col][col]
+        aug[col] = [x / div for x in aug[col]]
+        for r in range(4):
+            if r != col and aug[r][col] != 0.0:
+                f = aug[r][col]
+                aug[r] = [aug[r][k] - f * aug[col][k] for k in range(8)]
+    return [row[4:] for row in aug]
+
+
+def mat4_max_diff(a: Sequence[Sequence[float]], b: Sequence[Sequence[float]]) -> float:
+    return max(abs(a[r][c] - b[r][c]) for r in range(4) for c in range(4))
+
+
+def mat4_transform_point(m: Sequence[Sequence[float]], p: Sequence[float]) -> Tuple[float, float, float]:
+    x, y, z = p[0], p[1], p[2]
+    return (
+        m[0][0] * x + m[0][1] * y + m[0][2] * z + m[0][3],
+        m[1][0] * x + m[1][1] * y + m[1][2] * z + m[1][3],
+        m[2][0] * x + m[2][1] * y + m[2][2] * z + m[2][3],
+    )
+
+
+def mat4_transform_dir(m: Sequence[Sequence[float]], d: Sequence[float]) -> Tuple[float, float, float]:
+    x, y, z = d[0], d[1], d[2]
+    nx = m[0][0] * x + m[0][1] * y + m[0][2] * z
+    ny = m[1][0] * x + m[1][1] * y + m[1][2] * z
+    nz = m[2][0] * x + m[2][1] * y + m[2][2] * z
+    ln = math.sqrt(nx * nx + ny * ny + nz * nz)
+    if ln > 1e-12:
+        return (nx / ln, ny / ln, nz / ln)
+    return (0.0, 0.0, 1.0)
+
+
+def mat4_is_pure_translation(m: Sequence[Sequence[float]], tol: float = 1e-4) -> bool:
+    for r in range(3):
+        for c in range(3):
+            target = 1.0 if r == c else 0.0
+            if abs(m[r][c] - target) > tol:
+                return False
+    return True
+
+
+def mat4_to_local_transform(local_m: Sequence[Sequence[float]]) -> Tuple[float, ...]:
+    """Convert column-vector local 4x4 matrix to 16-float StingrayLocalTransform tuple."""
+    c0 = (local_m[0][0], local_m[1][0], local_m[2][0])
+    c1 = (local_m[0][1], local_m[1][1], local_m[2][1])
+    c2 = (local_m[0][2], local_m[1][2], local_m[2][2])
+    sx = math.sqrt(c0[0] * c0[0] + c0[1] * c0[1] + c0[2] * c0[2])
+    sy = math.sqrt(c1[0] * c1[0] + c1[1] * c1[1] + c1[2] * c1[2])
+    sz = math.sqrt(c2[0] * c2[0] + c2[1] * c2[1] + c2[2] * c2[2])
+    # Handle negative determinant parity
+    det = (
+        c0[0] * (c1[1] * c2[2] - c1[2] * c2[1])
+        - c0[1] * (c1[0] * c2[2] - c1[2] * c2[0])
+        + c0[2] * (c1[0] * c2[1] - c1[1] * c2[0])
+    )
+    if det < 0.0:
+        sx = -sx
+    rx = (c0[0] / sx, c0[1] / sx, c0[2] / sx) if abs(sx) > 1e-12 else (1.0, 0.0, 0.0)
+    ry = (c1[0] / sy, c1[1] / sy, c1[2] / sy) if abs(sy) > 1e-12 else (0.0, 1.0, 0.0)
+    rz = (c2[0] / sz, c2[1] / sz, c2[2] / sz) if abs(sz) > 1e-12 else (0.0, 0.0, 1.0)
+    # rot.x/y/z in StingrayLocalTransform are rows of R^T = columns of R (matching ToLocalTransform & AttachUnitOwnBones)
+    return (
+        float(rx[0]), float(rx[1]), float(rx[2]),
+        float(ry[0]), float(ry[1]), float(ry[2]),
+        float(rz[0]), float(rz[1]), float(rz[2]),
+        float(local_m[0][3]), float(local_m[1][3]), float(local_m[2][3]),
+        float(sx), float(sy), float(sz),
+        0.0,
+    )
+
+
+def _sign(v: float) -> float:
+    return 1.0 if v >= 0.0 else -1.0
+
+
+def decode_packed_oct_norm(norm_u32: int) -> Tuple[float, float, float]:
+    x = (norm_u32 & 0x3FF) * (2.0 / 1023.0) - 1.0
+    y = ((norm_u32 >> 10) & 0x3FF) * (2.0 / 1023.0) - 1.0
+    z = 1.0 - abs(x) - abs(y)
+    if z < 0.0:
+        x, y = (1.0 - abs(y)) * _sign(x), (1.0 - abs(x)) * _sign(y)
+    ln = math.sqrt(x * x + y * y + z * z)
+    if ln > 1e-12:
+        return (x / ln, y / ln, z / ln)
+    return (0.0, 0.0, 1.0)
+
+
+def encode_packed_oct_norm(nx: float, ny: float, nz: float) -> int:
+    ln = math.sqrt(nx * nx + ny * ny + nz * nz)
+    if ln > 1e-12:
+        nx, ny, nz = nx / ln, ny / ln, nz / ln
+    l1 = abs(nx) + abs(ny) + abs(nz)
+    if l1 <= 1e-12:
+        return 0
+    x, y = nx / l1, ny / l1
+    if nz < 0.0:
+        x, y = (1.0 - abs(y)) * _sign(x), (1.0 - abs(x)) * _sign(y)
+    ix = max(0, min(1023, int((x + 1.0) * (1023.0 / 2.0))))
+    iy = max(0, min(1023, int((y + 1.0) * (1023.0 / 2.0))))
+    return ix | (iy << 10)
+
+
+_COMP_SIZE_NEW = {0: 4, 1: 8, 2: 12, 3: 16, 4: 4, 24: 16, 28: 4, 29: 4, 30: 4, 33: 4, 35: 8}
+_COMP_SIZE_OLD = {0: 4, 1: 8, 2: 12, 3: 16, 4: 4, 20: 16, 24: 4, 25: 4, 26: 4, 29: 4, 31: 8}
+
+
+def _align16(n: int) -> int:
+    return ((n + 15) // 16) * 16
+
+
+@dataclass
+class UnitBoneInfo:
+    bones_v16: List[Tuple[float, ...]]
+    real_indices: List[int]
+    remaps: List[List[int]]
+
+    @classmethod
+    def from_bytes(cls, block: bytes) -> "UnitBoneInfo":
+        num_bones, matrix_off, real_off, fake_off = struct.unpack_from("<4I", block, 0)
+        bones_v16 = [
+            struct.unpack_from("<16f", block, matrix_off + 64 * i)
+            for i in range(num_bones)
+        ]
+        real_indices = list(struct.unpack_from(f"<{num_bones}I", block, real_off)) if num_bones else []
+        nremaps = struct.unpack_from("<I", block, fake_off)[0]
+        roffs = []
+        rcnts = []
+        for i in range(nremaps):
+            ro, rc = struct.unpack_from("<2I", block, fake_off + 4 + 8 * i)
+            roffs.append(ro)
+            rcnts.append(rc)
+        remaps = [
+            list(struct.unpack_from(f"<{rc}I", block, fake_off + ro)) if rc else []
+            for ro, rc in zip(roffs, rcnts)
+        ]
+        return cls(bones_v16, real_indices, remaps)
+
+    def to_bytes(self) -> bytes:
+        nb = len(self.bones_v16)
+        matrix_off = 16
+        real_off = matrix_off + 64 * nb
+        fake_off = real_off + 4 * nb
+        out = bytearray()
+        out.extend(struct.pack("<4I", nb, matrix_off, real_off, fake_off))
+        for v16 in self.bones_v16:
+            out.extend(struct.pack("<16f", *v16))
+        if nb:
+            out.extend(struct.pack(f"<{nb}I", *self.real_indices))
+        nremaps = len(self.remaps)
+        out.extend(struct.pack("<I", nremaps))
+        cur_rel = 4 + 8 * nremaps
+        for rm in self.remaps:
+            out.extend(struct.pack("<2I", cur_rel, len(rm)))
+            cur_rel += 4 * len(rm)
+        for rm in self.remaps:
+            if rm:
+                out.extend(struct.pack(f"<{len(rm)}I", *rm))
+        return bytes(out)
+
+
+@dataclass
+class UnitStreamInfo:
+    components: List[Tuple[int, int, int, int]]  # (type, format, offset_in_stride, size)
+    num_vertices: int
+    vertex_stride: int
+    vb_offset: int
+    vb_size: int
+
+
+@dataclass
+class UnitMeshInfo:
+    mesh_id: int
+    transform_index: int
+    lod_index: int
+    stream_index: int
+    sections: List[Tuple[int, int, int, int, int, int]]  # mat_idx, voff, nverts, ioff, nidx, grp_idx
+    rel_in_tail: int  # offset of this MeshInfo start relative to tail_start
+
+
+class UnitTocFile:
+    """Lossless pure-Python reader/writer for Stingray .unit TOC payloads."""
+
+    def __init__(self, raw: bytes):
+        if len(raw) < 0x80:
+            raise ValueError(f"Unit TOC too small ({len(raw)} bytes)")
+        self.raw = raw
+        (
+            self.unk_ref1,
+            self.bones_ref,
+            self.composite_ref,
+            self.unk_ref2,
+            self.sm_ref,
+            self.header_data1,
+            self.version,
+        ) = struct.unpack_from("<QQQQQII", raw, 0)
+        (
+            self.lod_group_list_offset,
+            self.transform_info_offset,
+            self.light_list_offset,
+            self.unk_pre_light_list_offset,
+            self.wwise_callback_offset,
+        ) = struct.unpack_from("<5I", raw, 0x30)
+        self.header_data2 = raw[0x44:0x4C]
+        (
+            self.customization_info_offset,
+            self.unk_header_offset1,
+            self.connecting_bone_hash_offset,
+            self.bone_info_offset,
+            self.stream_info_offset,
+            self.ending_offset,
+            self.mesh_info_offset,
+        ) = struct.unpack_from("<7I", raw, 0x4C)
+        self.header_unk, self.materials_offset = struct.unpack_from("<QI", raw, 0x68)
+        self.header_pad12 = raw[0x74:0x80]
+
+        self.wwise_blob = b""
+        if self.wwise_callback_offset > 0:
+            end_w = self.unk_pre_light_list_offset if self.unk_pre_light_list_offset > 0 else self.light_list_offset
+            self.wwise_blob = raw[self.wwise_callback_offset : end_w]
+
+        self.pre_light_blob = b""
+        if self.unk_pre_light_list_offset > 0:
+            self.pre_light_blob = raw[self.unk_pre_light_list_offset : self.light_list_offset]
+
+        # LightList
+        ll_off = self.light_list_offset
+        self.light_count = struct.unpack_from("<I", raw, ll_off)[0]
+        self.light_unk0 = raw[ll_off + 4 : ll_off + 16]
+        self.lights_raw: List[bytearray] = [
+            bytearray(raw[ll_off + 16 + 112 * i : ll_off + 16 + 112 * (i + 1)])
+            for i in range(self.light_count)
+        ]
+
+        # LOD Group List blob (between LightList and next section)
+        lod_start = self.lod_group_list_offset if self.lod_group_list_offset > 0 else (ll_off + 16 + 112 * self.light_count)
+        lod_end = min(
+            [
+                x
+                for x in (
+                    self.transform_info_offset,
+                    self.customization_info_offset,
+                    self.unk_header_offset1,
+                    self.connecting_bone_hash_offset,
+                    self.bone_info_offset,
+                    self.stream_info_offset,
+                    self.mesh_info_offset,
+                    len(raw),
+                )
+                if x > 0
+            ]
+        )
+        self.lod_group_blob = raw[lod_start:lod_end]
+
+        # TransformInfo
+        self.tr_pad12 = b"\x00" * 12
+        self.local_transforms: List[Tuple[float, ...]] = []
+        self.matrices_v16: List[Tuple[float, ...]] = []
+        self.transform_entries: List[Tuple[int, int]] = []  # (increment, parent_bone)
+        self.name_hashes: List[int] = []
+        if self.transform_info_offset > 0:
+            t0 = self.transform_info_offset
+            ntr = struct.unpack_from("<I", raw, t0)[0]
+            self.tr_pad12 = raw[t0 + 4 : t0 + 16]
+            lt_base = t0 + 16
+            mat_base = lt_base + 64 * ntr
+            ent_base = mat_base + 64 * ntr
+            hash_base = ent_base + 4 * ntr
+            self.local_transforms = [struct.unpack_from("<16f", raw, lt_base + 64 * i) for i in range(ntr)]
+            self.matrices_v16 = [struct.unpack_from("<16f", raw, mat_base + 64 * i) for i in range(ntr)]
+            self.transform_entries = [struct.unpack_from("<HH", raw, ent_base + 4 * i) for i in range(ntr)]
+            self.name_hashes = list(struct.unpack_from(f"<{ntr}I", raw, hash_base)) if ntr else []
+
+        def _after_tr_end(off: int) -> int:
+            return min(
+                [
+                    x
+                    for x in (
+                        self.unk_header_offset1 if off < self.unk_header_offset1 else 0,
+                        self.connecting_bone_hash_offset if off < self.connecting_bone_hash_offset else 0,
+                        self.bone_info_offset if off < self.bone_info_offset else 0,
+                        self.stream_info_offset if off < self.stream_info_offset else 0,
+                        self.mesh_info_offset if off < self.mesh_info_offset else 0,
+                        len(raw),
+                    )
+                    if x > 0
+                ]
+            )
+
+        self.customization_blob = (
+            raw[self.customization_info_offset : _after_tr_end(self.customization_info_offset)]
+            if self.customization_info_offset > 0
+            else b""
+        )
+        self.unk_header1_blob = (
+            raw[self.unk_header_offset1 : _after_tr_end(self.unk_header_offset1)]
+            if self.unk_header_offset1 > 0
+            else b""
+        )
+        self.connecting_bone_blob = (
+            raw[self.connecting_bone_hash_offset : _after_tr_end(self.connecting_bone_hash_offset)]
+            if self.connecting_bone_hash_offset > 0
+            else b""
+        )
+
+        # Tail start (StreamInfo or MeshInfo)
+        tail_cands = [x for x in (self.stream_info_offset, self.mesh_info_offset) if x > 0]
+        self.tail_start = min(tail_cands) if tail_cands else len(raw)
+
+        # BoneInfoArray
+        self.bone_infos: List[UnitBoneInfo] = []
+        if self.bone_info_offset > 0:
+            bi0 = self.bone_info_offset
+            nbi = struct.unpack_from("<I", raw, bi0)[0]
+            bi_offs = list(struct.unpack_from(f"<{nbi}I", raw, bi0 + 4)) if nbi else []
+            for j in range(nbi):
+                bs = bi0 + bi_offs[j]
+                be = (bi0 + bi_offs[j + 1]) if j + 1 < nbi else self.tail_start
+                self.bone_infos.append(UnitBoneInfo.from_bytes(raw[bs:be]))
+
+        # StreamInfoArray
+        self.stream_infos: List[UnitStreamInfo] = []
+        if self.stream_info_offset > 0:
+            si0 = self.stream_info_offset
+            nsi = struct.unpack_from("<I", raw, si0)[0]
+            soffs = list(struct.unpack_from(f"<{nsi}I", raw, si0 + 4)) if nsi else []
+            size_lut = _COMP_SIZE_OLD if self.version == 10800437 else _COMP_SIZE_NEW
+            for j in range(nsi):
+                ss = si0 + soffs[j]
+                ncomp = struct.unpack_from("<Q", raw, ss + 328)[0]
+                _, _, nvert, stride, _, _ = struct.unpack_from("<QQIIQQ", raw, ss + 336)
+                _, _, _, _, _, _ = struct.unpack_from("<QQIIQQ", raw, ss + 376)
+                vb_off, vb_sz, _, _ = struct.unpack_from("<4I", raw, ss + 416)
+                comps: List[Tuple[int, int, int, int]] = []
+                cur_comp_off = 0
+                for c in range(ncomp):
+                    ctype, cfmt, cidx, _ = struct.unpack_from("<IIIQ", raw, ss + 8 + 20 * c)
+                    csz = size_lut.get(cfmt, 0)
+                    comps.append((ctype, cfmt, cur_comp_off, csz))
+                    cur_comp_off += csz
+                self.stream_infos.append(UnitStreamInfo(comps, nvert, stride, vb_off, vb_sz))
+
+        # MeshInfoArray
+        self.mesh_infos: List[UnitMeshInfo] = []
+        if self.mesh_info_offset > 0:
+            mi0 = self.mesh_info_offset
+            nm = struct.unpack_from("<I", raw, mi0)[0]
+            moffs = list(struct.unpack_from(f"<{nm}I", raw, mi0 + 4)) if nm else []
+            for j in range(nm):
+                ms = mi0 + moffs[j]
+                mesh_id = struct.unpack_from("<I", raw, ms + 40)[0]
+                ti, _, lod, si = struct.unpack_from("<IIiI", raw, ms + 48)
+                nmat, mat_off, _, nsec, sec_off = struct.unpack_from("<IIQII", raw, ms + 104)
+                secs = [
+                    struct.unpack_from("<6I", raw, ms + sec_off + 24 * s)
+                    for s in range(nsec)
+                ]
+                self.mesh_infos.append(
+                    UnitMeshInfo(mesh_id, ti, lod, si, secs, ms - self.tail_start)
+                )
+
+        self.tail_blob = bytearray(raw[self.tail_start:])
+
+    @classmethod
+    def from_bytes(cls, data: bytes) -> "UnitTocFile":
+        return cls(data)
+
+    def to_bytes(self) -> bytes:
+        out = bytearray(0x80)
+        # Keep tail synchronized with updated MeshInfo.transform_index
+        tail = bytearray(self.tail_blob)
+        for mi in self.mesh_infos:
+            struct.pack_into("<I", tail, mi.rel_in_tail + 48, mi.transform_index)
+
+        cur = 0x80
+        if self.wwise_callback_offset > 0:
+            wwise_off = cur
+            out.extend(self.wwise_blob)
+            cur = len(out)
+        else:
+            wwise_off = 0
+
+        if self.unk_pre_light_list_offset > 0:
+            pre_light_off = cur
+            out.extend(self.pre_light_blob)
+            cur = len(out)
+        else:
+            pre_light_off = 0
+
+        light_off = cur
+        out.extend(struct.pack("<I", len(self.lights_raw)))
+        out.extend(self.light_unk0)
+        for lr in self.lights_raw:
+            out.extend(lr)
+
+        if self.lod_group_list_offset > 0:
+            lod_off = len(out)
+        else:
+            lod_off = 0
+        out.extend(self.lod_group_blob)
+
+        if self.transform_info_offset > 0:
+            tr_off = len(out)
+            ntr = len(self.name_hashes)
+            out.extend(struct.pack("<I", ntr))
+            out.extend(self.tr_pad12)
+            for lt in self.local_transforms:
+                out.extend(struct.pack("<16f", *lt))
+            for m16 in self.matrices_v16:
+                out.extend(struct.pack("<16f", *m16))
+            for inc, par in self.transform_entries:
+                out.extend(struct.pack("<HH", inc, par))
+            if ntr:
+                out.extend(struct.pack(f"<{ntr}I", *self.name_hashes))
+            pad = _align16(len(out)) - len(out)
+            if pad:
+                out.extend(bytearray(pad))
+        else:
+            tr_off = 0
+
+        if self.customization_info_offset > 0:
+            cust_off = len(out)
+            out.extend(self.customization_blob)
+        else:
+            cust_off = 0
+
+        if self.unk_header_offset1 > 0:
+            uh1_off = len(out)
+            out.extend(self.unk_header1_blob)
+        else:
+            uh1_off = 0
+
+        if self.connecting_bone_hash_offset > 0:
+            conn_off = len(out)
+            out.extend(self.connecting_bone_blob)
+        else:
+            conn_off = 0
+
+        if self.bone_info_offset > 0:
+            bi_off = len(out)
+            nbi = len(self.bone_infos)
+            out.extend(struct.pack("<I", nbi))
+            offs_pos = len(out)
+            out.extend(bytearray(4 * nbi))
+            bi_offs = []
+            for bi in self.bone_infos:
+                bi_offs.append(len(out) - bi_off)
+                out.extend(bi.to_bytes())
+            if nbi:
+                struct.pack_into(f"<{nbi}I", out, offs_pos, *bi_offs)
+            pad = _align16(len(out)) - len(out)
+            if pad:
+                out.extend(bytearray(pad))
+        else:
+            bi_off = 0
+
+        new_tail_start = len(out)
+        delta = new_tail_start - self.tail_start
+        out.extend(tail)
+
+        si_off = (self.stream_info_offset + delta) if self.stream_info_offset > 0 else 0
+        mi_off = (self.mesh_info_offset + delta) if self.mesh_info_offset > 0 else 0
+        mat_off = (self.materials_offset + delta) if self.materials_offset > 0 else 0
+        end_off = (self.ending_offset + delta) if self.ending_offset > 0 else 0
+
+        struct.pack_into(
+            "<QQQQQII",
+            out,
+            0,
+            self.unk_ref1,
+            self.bones_ref,
+            self.composite_ref,
+            self.unk_ref2,
+            self.sm_ref,
+            self.header_data1,
+            self.version,
+        )
+        struct.pack_into("<5I", out, 0x30, lod_off, tr_off, light_off, pre_light_off, wwise_off)
+        out[0x44:0x4C] = self.header_data2
+        struct.pack_into("<7I", out, 0x4C, cust_off, uh1_off, conn_off, bi_off, si_off, end_off, mi_off)
+        struct.pack_into("<QI", out, 0x68, self.header_unk, mat_off)
+        out[0x74:0x80] = self.header_pad12
+        return bytes(out)
+
+    def _recompute_bone_infos(self, force_lods: Optional[set] = None) -> int:
+        """Recompute BoneInfo.Bones inverse bind matrices matching HD2SDK unit.py L2089-2100."""
+        lod_to_mesh_ti: Dict[int, int] = {}
+        for mi in self.mesh_infos:
+            if mi.lod_index >= 0 and mi.lod_index not in lod_to_mesh_ti:
+                lod_to_mesh_ti[mi.lod_index] = mi.transform_index
+        mat_cache: Dict[int, List[List[float]]] = {}
+
+        def _get_m(ti: int) -> List[List[float]]:
+            m = mat_cache.get(ti)
+            if m is None:
+                m = st_to_mat4(self.matrices_v16[ti])
+                mat_cache[ti] = m
+            return m
+
+        updated = 0
+        for lod_idx, bi in enumerate(self.bone_infos):
+            if force_lods is not None and lod_idx not in force_lods:
+                continue
+            mesh_ti = lod_to_mesh_ti.get(lod_idx)
+            if mesh_ti is None:
+                continue
+            m_mesh = _get_m(mesh_ti)
+            new_bones: List[Tuple[float, ...]] = []
+            for bone_ti in bi.real_indices:
+                m_bone = _get_m(bone_ti)
+                # Bones[k] = transpose(inverse(inverse(M_mesh) @ M_bone)) == st(inverse(M_bone) @ M_mesh)
+                inv_bind = mat4_to_st(mat4_mul(mat4_inv(m_bone), m_mesh))
+                new_bones.append(inv_bind)
+            bi.bones_v16 = new_bones
+            updated += 1
+        return updated
+
+    def is_embedded_cha_avatar(self, target_cha: "UnitTocFile") -> bool:
+        """Return True if this unit embeds the cha_avatar ('55') master skeleton."""
+        ntr = len(self.name_hashes)
+        if ntr < 80 or not target_cha.name_hashes:
+            return False
+        cha_mesh_tis = {mi.transform_index for mi in target_cha.mesh_infos}
+        cha_skel_hashes = {
+            h for idx, h in enumerate(target_cha.name_hashes) if idx not in cha_mesh_tis
+        }
+        if not cha_skel_hashes:
+            return False
+        mod_set = set(self.name_hashes)
+        overlap = len(cha_skel_hashes & mod_set)
+        return overlap >= max(80, int(len(cha_skel_hashes) * 0.80))
+
+    def detect_cha_avatar_diff(self, target_cha: "UnitTocFile") -> Optional[Tuple[int, int]]:
+        """Check whether embedded cha_avatar skeleton needs updating.
+
+        Returns None if unit does not embed cha_avatar or is already up-to-date;
+        otherwise returns (missing_bone_count, changed_node_count).
+        """
+        if not self.is_embedded_cha_avatar(target_cha):
+            return None
+        mod_mesh_tis = {mi.transform_index for mi in self.mesh_infos}
+        cha_mesh_tis = {mi.transform_index for mi in target_cha.mesh_infos}
+        mod_by_hash: Dict[int, int] = {}
+        for i, h in enumerate(self.name_hashes):
+            mod_by_hash.setdefault(h, i)
+
+        missing = 0
+        changed = 0
+        for ci, ch in enumerate(target_cha.name_hashes):
+            if ci in cha_mesh_tis:
+                # e.g. g_body in cha_avatar: only check if present & unused by mod meshes
+                mi_idx = mod_by_hash.get(ch)
+                if mi_idx is None:
+                    continue
+            else:
+                mi_idx = mod_by_hash.get(ch)
+                if mi_idx is None:
+                    missing += 1
+                    continue
+            if mi_idx in mod_mesh_tis:
+                continue
+            c_mat = st_to_mat4(target_cha.matrices_v16[ci])
+            m_mat = st_to_mat4(self.matrices_v16[mi_idx])
+            if mat4_max_diff(c_mat, m_mat) > 1e-4:
+                changed += 1
+                continue
+            c_par_h = target_cha.name_hashes[target_cha.transform_entries[ci][1]]
+            m_par_h = self.name_hashes[self.transform_entries[mi_idx][1]]
+            if c_par_h != m_par_h:
+                changed += 1
+        if missing == 0 and changed == 0:
+            return None
+        return (missing, changed)
+
+    def update_embedded_cha_avatar(self, target_cha: "UnitTocFile") -> Tuple[int, int]:
+        """Migrate embedded pre-update cha_avatar skeleton to target_cha.
+
+        Returns (added_count, updated_count).
+        """
+        if not self.is_embedded_cha_avatar(target_cha):
+            return (0, 0)
+        mod_mesh_tis = {mi.transform_index for mi in self.mesh_infos}
+        cha_mesh_tis = {mi.transform_index for mi in target_cha.mesh_infos}
+        cha_by_hash: Dict[int, int] = {}
+        for ci, h in enumerate(target_cha.name_hashes):
+            cha_by_hash.setdefault(h, ci)
+
+        # Build mutable node records: [old_idx, hash, lt16, mat16, inc, parent_hash, is_cha_updated]
+        nodes: List[List[object]] = []
+        for i in range(len(self.name_hashes)):
+            h = self.name_hashes[i]
+            lt = self.local_transforms[i]
+            mat = self.matrices_v16[i]
+            inc, p_idx = self.transform_entries[i]
+            p_hash = self.name_hashes[p_idx]
+            nodes.append([i, h, lt, mat, inc, p_hash, False])
+
+        updated = 0
+        present_hashes = {self.name_hashes[i] for i in range(len(self.name_hashes))}
+        for node in nodes:
+            old_i = int(node[0])
+            h = int(node[1])
+            if old_i in mod_mesh_tis or h not in cha_by_hash:
+                continue
+            ci = cha_by_hash[h]
+            c_mat = st_to_mat4(target_cha.matrices_v16[ci])
+            m_mat = st_to_mat4(node[3])  # type: ignore[arg-type]
+            c_par_h = target_cha.name_hashes[target_cha.transform_entries[ci][1]]
+            m_par_h = int(node[5])
+            if mat4_max_diff(c_mat, m_mat) > 1e-4 or c_par_h != m_par_h:
+                updated += 1
+            node[2] = target_cha.local_transforms[ci]
+            node[3] = target_cha.matrices_v16[ci]
+            node[4] = target_cha.transform_entries[ci][0]
+            node[5] = c_par_h
+            node[6] = True
+
+        # Insert missing skeleton bones in topological order right after their parent (or sibling)
+        added = 0
+        for ci, ch in enumerate(target_cha.name_hashes):
+            if ci in cha_mesh_tis or ch in present_hashes:
+                continue
+            c_par_h = target_cha.name_hashes[target_cha.transform_entries[ci][1]]
+            ins_pos = len(nodes)
+            for idx, nd in enumerate(nodes):
+                if nd[1] == c_par_h:
+                    ins_pos = idx + 1
+                    break
+            # Advance past already-present children whose sibling order precedes ci in target_cha
+            while ins_pos < len(nodes) and nodes[ins_pos][5] == c_par_h:
+                sib_ci = cha_by_hash.get(int(nodes[ins_pos][1]))
+                if sib_ci is not None and sib_ci < ci:
+                    ins_pos += 1
+                else:
+                    break
+            new_node = [
+                -1,
+                ch,
+                target_cha.local_transforms[ci],
+                target_cha.matrices_v16[ci],
+                target_cha.transform_entries[ci][0],
+                c_par_h,
+                True,
+            ]
+            nodes.insert(ins_pos, new_node)
+            present_hashes.add(ch)
+            added += 1
+
+        if added == 0 and updated == 0:
+            return (0, 0)
+
+        old_to_new: Dict[int, int] = {}
+        new_by_hash: Dict[int, int] = {}
+        for ni, nd in enumerate(nodes):
+            old_i = int(nd[0])
+            if old_i >= 0:
+                old_to_new[old_i] = ni
+            new_by_hash.setdefault(int(nd[1]), ni)
+
+        # Update any custom non-cha child attached to a shifted cha parent so its world matrix stays consistent
+        changed_hashes = {int(nd[1]) for nd in nodes if nd[6]}
+        for ni, nd in enumerate(nodes):
+            old_i = int(nd[0])
+            if old_i >= 0 and not nd[6] and old_i not in mod_mesh_tis:
+                p_h = int(nd[5])
+                if p_h in changed_hashes:
+                    p_ni = new_by_hash[p_h]
+                    m_par = st_to_mat4(nodes[p_ni][3])  # type: ignore[arg-type]
+                    # Keep local transform relative to parent; recompute world matrix
+                    c_lt = nd[2]  # type: ignore[assignment]
+                    rx, ry, rz = c_lt[0:3], c_lt[3:6], c_lt[6:9]
+                    px, py, pz = c_lt[9:12]
+                    sx, sy, sz = c_lt[12:15]
+                    m_loc = [
+                        [rx[0] * sx, ry[0] * sy, rz[0] * sz, px],
+                        [rx[1] * sx, ry[1] * sy, rz[1] * sz, py],
+                        [rx[2] * sx, ry[2] * sy, rz[2] * sz, pz],
+                        [0.0, 0.0, 0.0, 1.0],
+                    ]
+                    nd[3] = mat4_to_st(mat4_mul(m_par, m_loc))
+
+        new_lt: List[Tuple[float, ...]] = []
+        new_mat: List[Tuple[float, ...]] = []
+        new_ent: List[Tuple[int, int]] = []
+        new_hashes: List[int] = []
+        for ni, nd in enumerate(nodes):
+            old_i = int(nd[0])
+            new_lt.append(nd[2])  # type: ignore[arg-type]
+            new_mat.append(nd[3])  # type: ignore[arg-type]
+            new_hashes.append(int(nd[1]))
+            if nd[6]:
+                p_ni = new_by_hash.get(int(nd[5]), 0)
+            elif old_i >= 0:
+                old_par = self.transform_entries[old_i][1]
+                p_ni = old_to_new.get(old_par, new_by_hash.get(int(nd[5]), 0))
+            else:
+                p_ni = new_by_hash.get(int(nd[5]), 0)
+            new_ent.append((int(nd[4]), p_ni))
+
+        self.local_transforms = new_lt
+        self.matrices_v16 = new_mat
+        self.transform_entries = new_ent
+        self.name_hashes = new_hashes
+
+        for mi in self.mesh_infos:
+            mi.transform_index = old_to_new[mi.transform_index]
+        for bi in self.bone_infos:
+            bi.real_indices = [old_to_new[idx] for idx in bi.real_indices]
+        for lr in self.lights_raw:
+            old_bi = struct.unpack_from("<I", lr, 4)[0]
+            if old_bi in old_to_new:
+                struct.pack_into("<I", lr, 4, old_to_new[old_bi])
+
+        self._recompute_bone_infos()
+        return (added, updated)
+
+    def _find_matching_vanilla_mesh(self, mod_mi: UnitMeshInfo, van_unit: "UnitTocFile") -> Optional[UnitMeshInfo]:
+        for vmi in van_unit.mesh_infos:
+            if vmi.mesh_id == mod_mi.mesh_id:
+                return vmi
+        mod_hash = self.name_hashes[mod_mi.transform_index] if mod_mi.transform_index < len(self.name_hashes) else None
+        if mod_hash is not None:
+            for vmi in van_unit.mesh_infos:
+                if vmi.transform_index < len(van_unit.name_hashes) and van_unit.name_hashes[vmi.transform_index] == mod_hash:
+                    return vmi
+        return None
+
+    def find_origin_mismatches(
+        self,
+        van_unit: "UnitTocFile",
+        tol: float = 1e-4,
+    ) -> List[Tuple[UnitMeshInfo, UnitMeshInfo, List[List[float]], List[List[float]]]]:
+        """Find render meshes (and non-bone-parented culling meshes) whose origin differs from van_unit."""
+        out: List[Tuple[UnitMeshInfo, UnitMeshInfo, List[List[float]], List[List[float]]]] = []
+        for mi in self.mesh_infos:
+            vmi = self._find_matching_vanilla_mesh(mi, van_unit)
+            if vmi is None:
+                continue
+            if mi.lod_index < 0:
+                # Skip bone-parented culling boxes only when the parent bone itself differs (e.g. skeleton rig offset)
+                p_idx = self.transform_entries[mi.transform_index][1]
+                p_hash = self.name_hashes[p_idx] if p_idx < len(self.name_hashes) else None
+                is_container = False
+                if p_idx == mi.transform_index or mi.transform_index <= 2:
+                    is_container = True
+                elif p_hash in van_unit.name_hashes:
+                    vp_idx = van_unit.name_hashes.index(p_hash)
+                    if mat4_max_diff(st_to_mat4(self.matrices_v16[p_idx]), st_to_mat4(van_unit.matrices_v16[vp_idx])) <= tol:
+                        is_container = True
+                if not is_container:
+                    continue
+            m_mod = st_to_mat4(self.matrices_v16[mi.transform_index])
+            m_van = st_to_mat4(van_unit.matrices_v16[vmi.transform_index])
+            if mat4_max_diff(m_mod, m_van) > tol:
+                out.append((mi, vmi, m_mod, m_van))
+        return out
+
+    def reconfirm_origins(
+        self,
+        van_unit: "UnitTocFile",
+        gpu_buf: Optional[bytearray],
+        gpu_offset: int = 0,
+        tol: float = 1e-4,
+    ) -> Tuple[int, int, bool]:
+        """Align mismatched mesh origins to van_unit while keeping world geometry & skinning identical.
+
+        Returns (meshes_fixed, verts_shifted, gpu_modified).
+        """
+        mismatches = self.find_origin_mismatches(van_unit, tol=tol)
+        if not mismatches:
+            return (0, 0, False)
+
+        # Verify GPU buffer availability if any mismatched mesh has vertices
+        for mi, _, _, _ in mismatches:
+            if not mi.sections or mi.sections[0][2] == 0:
+                continue
+            if gpu_buf is None or mi.stream_index >= len(self.stream_infos):
+                raise RuntimeError("Missing GPU resource buffer required to preserve vertices during origin move")
+            si = self.stream_infos[mi.stream_index]
+            v_off, v_cnt = mi.sections[0][1], mi.sections[0][2]
+            end_byte = gpu_offset + si.vb_offset + (v_off + v_cnt) * si.vertex_stride
+            if end_byte > len(gpu_buf):
+                raise RuntimeError(
+                    f"GPU resource buffer truncated ({len(gpu_buf)} < {end_byte}) for stream {mi.stream_index}"
+                )
+
+        shifted_slices = set()
+        verts_shifted = 0
+        gpu_modified = False
+        affected_lods = set()
+
+        for mi, vmi, m_mod, m_van in mismatches:
+            m_delta = mat4_mul(mat4_inv(m_van), m_mod)
+            pure_trans = mat4_is_pure_translation(m_delta, tol=1e-4)
+
+            if mi.sections and mi.sections[0][2] > 0 and gpu_buf is not None and mi.stream_index < len(self.stream_infos):
+                si = self.stream_infos[mi.stream_index]
+                v_off, v_cnt = mi.sections[0][1], mi.sections[0][2]
+                skey = (mi.stream_index, v_off, v_cnt)
+                if skey not in shifted_slices:
+                    shifted_slices.add(skey)
+                    pos_comp = next((c for c in si.components if c[0] == 0 and c[1] == 2), None)
+                    if pos_comp is None:
+                        raise RuntimeError(f"Unsupported position stream format in stream {mi.stream_index}")
+                    pos_off = pos_comp[2]
+                    norm_comp = None if pure_trans else next((c for c in si.components if c[0] == 1 and c[1] in (26, 30)), None)
+                    base = gpu_offset + si.vb_offset
+                    for v in range(v_cnt):
+                        vo = base + (v_off + v) * si.vertex_stride
+                        xyz = struct.unpack_from("<3f", gpu_buf, vo + pos_off)
+                        nxyz = mat4_transform_point(m_delta, xyz)
+                        struct.pack_into("<3f", gpu_buf, vo + pos_off, *nxyz)
+                        if norm_comp is not None:
+                            raw_n = struct.unpack_from("<I", gpu_buf, vo + norm_comp[2])[0]
+                            dnorm = decode_packed_oct_norm(raw_n)
+                            rnorm = mat4_transform_dir(m_delta, dnorm)
+                            struct.pack_into("<I", gpu_buf, vo + norm_comp[2], encode_packed_oct_norm(*rnorm))
+                    verts_shifted += v_cnt
+                    gpu_modified = True
+
+            # Update mesh transform matrix & local transform relative to parent
+            ti = mi.transform_index
+            self.matrices_v16[ti] = van_unit.matrices_v16[vmi.transform_index]
+            p_idx = self.transform_entries[ti][1]
+            m_par = st_to_mat4(self.matrices_v16[p_idx]) if p_idx != ti else [[1.0 if r == c else 0.0 for c in range(4)] for r in range(4)]
+            self.local_transforms[ti] = mat4_to_local_transform(mat4_mul(mat4_inv(m_par), m_van))
+            if mi.lod_index >= 0:
+                affected_lods.add(mi.lod_index)
+
+        if affected_lods:
+            self._recompute_bone_infos(force_lods=affected_lods)
+
+        return (len(mismatches), verts_shifted, gpu_modified)

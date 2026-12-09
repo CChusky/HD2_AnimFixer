@@ -21,6 +21,7 @@ from .i18n import tr
 from .stingray import (
     ANIM_TYPE,
     BONES_TYPE,
+    CHA_AVATAR_ID_HEX,
     PATCH_MAGIC,
     SM_TYPE,
     UNIT_TYPE,
@@ -30,6 +31,7 @@ from .stingray import (
     RawBoneInitialState,
     StateMachineAsset,
     UnitHeaderInfo,
+    UnitTocFile,
 )
 
 PATCH_NAME_RE = re.compile(r"^[0-9a-f]{16}\.patch_\d+$", re.IGNORECASE)
@@ -43,6 +45,9 @@ class PatchFixReport:
     total_anims: int = 0
     fixed_anims: int = 0
     fixed_sms: int = 0
+    total_units: int = 0
+    fixed_units: int = 0
+    fixed_origins: int = 0
     details: List[str] = field(default_factory=list)
     warnings: List[str] = field(default_factory=list)
     backup_path: Optional[str] = None
@@ -153,16 +158,51 @@ def process_patch_bytes(
     old_bones_override: Optional[BonesData] = None,
     force_custom_bones: bool = False,
     allow_low_confidence: bool = False,
+    fix_units: bool = True,
+    fix_origins: bool = True,
     lang: Optional[str] = None,
 ) -> Tuple[PatchFixReport, Optional[bytes]]:
-    """Inspect or repair an in-memory .patch_* buffer."""
+    """Inspect or repair an in-memory .patch_* buffer (without companion .gpu_resources)."""
+    rep, out_patch, _ = process_patch_bundle(
+        raw_bytes,
+        source_label,
+        game_index,
+        snapshots,
+        gpu_bytes=None,
+        dry_run=dry_run,
+        old_bones_override=old_bones_override,
+        force_custom_bones=force_custom_bones,
+        allow_low_confidence=allow_low_confidence,
+        fix_units=fix_units,
+        fix_origins=fix_origins,
+        lang=lang,
+    )
+    return rep, out_patch
+
+
+def process_patch_bundle(
+    raw_bytes: bytes,
+    source_label: str,
+    game_index: GameIndex,
+    snapshots: BoneSnapshotStore,
+    *,
+    gpu_bytes: Optional[bytes] = None,
+    dry_run: bool = False,
+    old_bones_override: Optional[BonesData] = None,
+    force_custom_bones: bool = False,
+    allow_low_confidence: bool = False,
+    fix_units: bool = True,
+    fix_origins: bool = True,
+    lang: Optional[str] = None,
+) -> Tuple[PatchFixReport, Optional[bytes], Optional[bytes]]:
+    """Inspect or repair an in-memory .patch_* + optional .gpu_resources bundle."""
     report = PatchFixReport(source_label=source_label, status="OK")
     try:
         patch = PatchArchive.from_bytes(raw_bytes)
     except Exception as exc:
         report.status = "ERROR"
         report.warnings.append(tr("fix.bad_patch", lang=lang, err=exc))
-        return report, None
+        return report, None, None
 
     # Gather local assets inside the patch first
     local_bones: Dict[str, BonesData] = {}
@@ -170,6 +210,7 @@ def process_patch_bytes(
     local_anim_to_bones: Dict[str, set] = {}
     anim_recs = []
     sm_recs = []
+    unit_recs = []
 
     for rec in patch.records:
         hx = f"{rec.file_id:016x}"
@@ -179,6 +220,7 @@ def process_patch_bytes(
             except Exception:
                 pass
         elif rec.type_id == UNIT_TYPE and len(rec.payload) >= 0x38:
+            unit_recs.append(rec)
             try:
                 uh = UnitHeaderInfo.from_bytes(rec.payload, with_transforms=False)
                 if uh.bones_ref and uh.sm_ref:
@@ -198,9 +240,10 @@ def process_patch_bytes(
             anim_recs.append(rec)
 
     report.total_anims = len(anim_recs)
-    if not anim_recs and not sm_recs:
+    report.total_units = len(unit_recs)
+    if not anim_recs and not sm_recs and not unit_recs:
         report.details.append(tr("fix.no_anim_or_sm", lang=lang))
-        return report, None
+        return report, None, None
 
     # Parse animations and detect (bones_id_hex, old_count) mismatches
     parsed_anims: List[Tuple[object, AnimationAsset, Optional[str], Optional[BonesData]]] = []
@@ -300,10 +343,92 @@ def process_patch_bytes(
                         )
                         break
 
-    if not groups and not stale_ik_sms:
+    # Inspect .unit assets for embedded old 55 skeleton (cha_avatar) and vanilla origin mismatches
+    target_cha: Optional[UnitTocFile] = game_index.get_vanilla_unit(CHA_AVATAR_ID_HEX) if (fix_units and unit_recs) else None
+    unit_tasks: List[Tuple[object, UnitTocFile, bool, Optional[UnitTocFile], int]] = []
+    need_unit_55 = 0
+    need_unit_origin = 0
+
+    if (fix_units or fix_origins) and unit_recs:
+        for rec in unit_recs:
+            hx = f"{rec.file_id:016x}"
+            try:
+                u_toc = UnitTocFile.from_bytes(rec.payload)
+            except Exception as exc:
+                report.warnings.append(tr("fix.bad_unit", lang=lang, id=hx, err=exc))
+                continue
+
+            do_55 = False
+            if fix_units and target_cha is not None:
+                diff55 = u_toc.detect_cha_avatar_diff(target_cha)
+                if diff55 is not None:
+                    added55, updated55 = diff55
+                    report.details.append(
+                        tr("fix.unit_55_detail", lang=lang, uid=hx, added=added55, updated=updated55)
+                    )
+                    u_toc.update_embedded_cha_avatar(target_cha)
+                    do_55 = True
+                    need_unit_55 += 1
+
+            van_u: Optional[UnitTocFile] = None
+            origin_cnt = 0
+            if fix_origins:
+                cand_van = game_index.get_vanilla_unit(hx)
+                if cand_van is not None:
+                    mismatches = u_toc.find_origin_mismatches(cand_van)
+                    if mismatches:
+                        # Check GPU buffer availability if any mismatched mesh has vertices
+                        gpu_err: Optional[str] = None
+                        seen_slices = set()
+                        unique_verts = 0
+                        for mi, _, _, _ in mismatches:
+                            if not mi.sections or mi.sections[0][2] == 0:
+                                continue
+                            v_off, v_cnt = mi.sections[0][1], mi.sections[0][2]
+                            if gpu_bytes is None:
+                                gpu_err = "missing .gpu_resources"
+                                break
+                            if mi.stream_index >= len(u_toc.stream_infos):
+                                gpu_err = f"stream {mi.stream_index} out of range"
+                                break
+                            si = u_toc.stream_infos[mi.stream_index]
+                            end_byte = rec.gpu_offset + si.vb_offset + (v_off + v_cnt) * si.vertex_stride
+                            if end_byte > len(gpu_bytes):
+                                gpu_err = f"truncated ({len(gpu_bytes)} < {end_byte})"
+                                break
+                            skey = (mi.stream_index, v_off, v_cnt)
+                            if skey not in seen_slices:
+                                seen_slices.add(skey)
+                                unique_verts += v_cnt
+
+                        if gpu_err is not None:
+                            report.warnings.append(tr("fix.unit_no_gpu", lang=lang, uid=hx, err=gpu_err))
+                        else:
+                            van_u = cand_van
+                            origin_cnt = len(mismatches)
+                            need_unit_origin += origin_cnt
+                            report.details.append(
+                                tr(
+                                    "fix.unit_origin_detail",
+                                    lang=lang,
+                                    uid=hx,
+                                    meshes=origin_cnt,
+                                    verts=unique_verts,
+                                )
+                            )
+
+            if do_55 or van_u is not None:
+                unit_tasks.append((rec, u_toc, do_55, van_u, origin_cnt))
+
+    if not groups and not stale_ik_sms and not unit_tasks:
         report.status = "WARNING" if report.warnings else "OK"
-        report.details.append(tr("fix.all_matched", lang=lang, anims=len(anim_recs), sms=len(sm_recs)))
-        return report, None
+        if unit_recs:
+            report.details.append(
+                tr("fix.all_matched_units", lang=lang, anims=len(anim_recs), sms=len(sm_recs), units=len(unit_recs))
+            )
+        else:
+            report.details.append(tr("fix.all_matched", lang=lang, anims=len(anim_recs), sms=len(sm_recs)))
+        return report, None, None
 
     # Resolve mapping for each mismatched (bones_id_hex, old_count)
     group_mappings: Dict[Tuple[str, int], Tuple[List[Optional[int]], BonesData, str]] = {}
@@ -377,9 +502,9 @@ def process_patch_bytes(
             tr("fix.skeleton_detail", lang=lang, bhx=bhx, old_cnt=old_cnt, new_cnt=van_b.num_bones, how=how)
         )
 
-    if not group_mappings and not stale_ik_sms:
+    if not group_mappings and not stale_ik_sms and not unit_tasks:
         report.status = "WARNING" if report.warnings else "OK"
-        return report, None
+        return report, None, None
 
     if dry_run:
         need_anim = sum(len(items) for gk, items in groups.items() if gk in group_mappings)
@@ -390,7 +515,9 @@ def process_patch_bytes(
             for _, sm, bhx, _ in parsed_sms
             if any(k[0] == bhx for k in group_mappings)
         )
-        return report, None
+        report.fixed_units = len(unit_tasks)
+        report.fixed_origins = need_unit_origin
+        return report, None, None
 
     # Perform in-place remapping on records
     fixed_anim_count = 0
@@ -468,6 +595,27 @@ def process_patch_bytes(
             rec.size = len(new_blob)
             fixed_sm_count += 1
 
+    # Apply .unit 55-skeleton & origin fixes
+    gpu_buf = bytearray(gpu_bytes) if gpu_bytes is not None else None
+    gpu_modified = False
+    fixed_unit_count = 0
+    fixed_origin_count = 0
+    for rec, u_toc, do_55, van_u, _ in unit_tasks:
+        u_changed = do_55
+        if van_u is not None:
+            orig_fixed, _, g_mod = u_toc.reconfirm_origins(van_u, gpu_buf, gpu_offset=rec.gpu_offset)
+            if orig_fixed > 0:
+                fixed_origin_count += orig_fixed
+                u_changed = True
+            if g_mod:
+                gpu_modified = True
+        if u_changed:
+            new_u = u_toc.to_bytes()
+            UnitTocFile.from_bytes(new_u)
+            rec.payload = new_u
+            rec.size = len(new_u)
+            fixed_unit_count += 1
+
     out_bytes = patch.to_bytes()
     # Full TOC round-trip sanity check
     recheck = PatchArchive.from_bytes(out_bytes)
@@ -477,7 +625,10 @@ def process_patch_bytes(
     report.status = "FIXED"
     report.fixed_anims = fixed_anim_count
     report.fixed_sms = fixed_sm_count
-    return report, out_bytes
+    report.fixed_units = fixed_unit_count
+    report.fixed_origins = fixed_origin_count
+    out_gpu = bytes(gpu_buf) if (gpu_modified and gpu_buf is not None) else None
+    return report, out_bytes, out_gpu
 
 
 def fix_targets(
@@ -490,6 +641,8 @@ def fix_targets(
     old_bones_path: Optional[Path] = None,
     force_custom_bones: bool = False,
     allow_low_confidence: bool = False,
+    fix_units: bool = True,
+    fix_origins: bool = True,
     zip_in_place: bool = False,
     progress_cb: Optional[Callable[[str], None]] = None,
     lang: Optional[str] = None,
@@ -514,15 +667,20 @@ def fix_targets(
         if kind == "patch":
             if progress_cb:
                 progress_cb(tr("fix.analyzing_patch", lang=lang, path=path))
-            rep, out_bytes = process_patch_bytes(
+            gpu_path = path.with_name(path.name + ".gpu_resources")
+            gpu_bytes = gpu_path.read_bytes() if gpu_path.is_file() else None
+            rep, out_bytes, out_gpu = process_patch_bundle(
                 path.read_bytes(),
                 str(path),
                 game_index,
                 snapshots,
+                gpu_bytes=gpu_bytes,
                 dry_run=dry_run,
                 old_bones_override=old_bones_override,
                 force_custom_bones=force_custom_bones,
                 allow_low_confidence=allow_low_confidence,
+                fix_units=fix_units,
+                fix_origins=fix_origins,
                 lang=lang,
             )
             if not dry_run and rep.status == "FIXED" and out_bytes is not None:
@@ -531,6 +689,11 @@ def fix_targets(
                 if not bpath.exists():
                     shutil.copy2(path, bpath)
                 path.write_bytes(out_bytes)
+                if out_gpu is not None and gpu_path.is_file():
+                    bgpu = broot / path.parent.name / gpu_path.name
+                    if not bgpu.exists():
+                        shutil.copy2(gpu_path, bgpu)
+                    gpu_path.write_bytes(out_gpu)
                 rep.backup_path = str(bpath)
                 rep.output_path = str(path)
             reports.append(rep)
@@ -540,7 +703,9 @@ def fix_targets(
                 progress_cb(tr("fix.analyzing_zip", lang=lang, path=path))
             try:
                 with zipfile.ZipFile(path, "r") as zin:
-                    patch_members = [n for n in zin.namelist() if PATCH_NAME_RE.match(Path(n).name)]
+                    all_names = zin.namelist()
+                    lower_map = {n.lower(): n for n in all_names}
+                    patch_members = [n for n in all_names if PATCH_NAME_RE.match(Path(n).name)]
                     if not patch_members:
                         reports.append(
                             PatchFixReport(
@@ -555,26 +720,36 @@ def fix_targets(
                     sub_reports: List[PatchFixReport] = []
                     for member in patch_members:
                         mbytes = zin.read(member)
-                        mrep, mout = process_patch_bytes(
+                        gpu_member = lower_map.get((member + ".gpu_resources").lower())
+                        mgpu = zin.read(gpu_member) if gpu_member else None
+                        mrep, mout, mout_gpu = process_patch_bundle(
                             mbytes,
                             f"{path.name}::{member}",
                             game_index,
                             snapshots,
+                            gpu_bytes=mgpu,
                             dry_run=dry_run,
                             old_bones_override=old_bones_override,
                             force_custom_bones=force_custom_bones,
                             allow_low_confidence=allow_low_confidence,
+                            fix_units=fix_units,
+                            fix_origins=fix_origins,
                             lang=lang,
                         )
                         sub_reports.append(mrep)
                         if not dry_run and mrep.status == "FIXED" and mout is not None:
                             replacements[member] = mout
+                            if mout_gpu is not None and gpu_member is not None:
+                                replacements[gpu_member] = mout_gpu
 
                 agg = PatchFixReport(
                     source_label=str(path),
                     total_anims=sum(r.total_anims for r in sub_reports),
                     fixed_anims=sum(r.fixed_anims for r in sub_reports),
                     fixed_sms=sum(r.fixed_sms for r in sub_reports),
+                    total_units=sum(r.total_units for r in sub_reports),
+                    fixed_units=sum(r.fixed_units for r in sub_reports),
+                    fixed_origins=sum(r.fixed_origins for r in sub_reports),
                     status="OK",
                 )
                 for r in sub_reports:
