@@ -75,6 +75,15 @@ The unit test suite is completely self-contained using synthetic Stingray binari
 python -m unittest discover -s tests -v
 ```
 
+## Changelog
+
+### v1.3.2
+
+- **Fix: crash after fixing weapon / TPV animation packs.** Some mods key every bone on every frame (uniform keyframe layout, `entries = bone_count × keys_per_frame`). The 90 → 91 skeleton upgrade only remapped bone indices and never inserted keyframes for the added bone, so the header claimed one more bone than each frame actually contained; the engine then mis-walked the frame stream and crashed. Both uniform layouts (1 key per bone per frame, 2 keys per bone per frame) are now detected and completed for every added bone.
+- **Fix: armour mesh origins could be skipped.** Origin alignment pairs each mesh with its vanilla counterpart; the old matcher only used `mesh_id` and node hashes, so mods that renamed their mesh nodes (for example Blender's `g_helmet.001`) were silently skipped. A fallback now uses the single vanilla render mesh on the same LOD when that LOD is unambiguous.
+- **Improved diagnostics.** Unmatched render meshes, units skipped via `--no-units`, and a missing master skeleton (`cha_avatar`) in the game index are now reported explicitly instead of producing a clean "nothing to fix".
+- **CLI and GUI now print the tool version**, making it obvious whether an outdated build is in use.
+
 ## License
 
 **All Rights Reserved — Non-Commercial Use Only with Attribution** ([LICENSE](LICENSE))

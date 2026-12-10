@@ -788,12 +788,61 @@ class AnimationAsset:
         old_to_new: Sequence[Optional[int]],
         new_bone_count: int,
         new_bone_pose_fn: Callable[[int, bool], RawBoneInitialState],
+        complete_frames: bool = True,
     ) -> None:
-        """Remap initial states and keyframe bone indices in-place."""
+        """Remap initial states and keyframe bone indices in-place.
+
+        Some mods (typically weapon / TPV animation packs) key **every** bone of every frame,
+        i.e. ``len(entries) == old_bone_count * frames`` with ascending bone indices per frame.
+        For those streams the remap must also append one keyframe per frame for every newly
+        inserted bone, otherwise the stream keeps ``old_bone_count`` entries per frame while the
+        header now claims ``new_bone_count``; the engine then mis-walks the frame data and the
+        game crashes on the affected animation.  ``complete_frames`` keeps that invariant.
+        """
         new_to_old: Dict[int, int] = {}
         for oi, ni in enumerate(old_to_new):
             if ni is not None:
                 new_to_old[ni] = oi
+        old_count = len(old_to_new)
+
+        # Detect a dense ("every bone keyed in every frame") stream.
+        dense = False
+        steps = 0
+        if old_count > 0 and self.entries and len(self.entries) % old_count == 0:
+            steps = len(self.entries) // old_count
+            dense = steps > 0
+            for s in range(steps):
+                block = self.entries[s * old_count:(s + 1) * old_count]
+                bones = [b for _, _, b, _ in block]
+                if any(b is None for b in bones):
+                    dense = False
+                    break
+                if bones != sorted(bones) or sorted(set(bones)) != list(range(old_count)):
+                    dense = False
+                    break
+
+        # Detect the "paired keying" layout also used by several weapon / TPV packs:
+        # each frame holds a fixed bone order where every bone contributes exactly two
+        # entries (typ=0/sub=4 rotation, typ=0/sub=5 rotation+translation).  The frame count
+        # then is old_bone_count * 2 and the engine relies on that fixed stride.
+        pair_frames = 0
+        pair_dense = False
+        frame_size = 2 * old_count
+        if old_count > 0 and self.entries and frame_size > 0 and len(self.entries) % frame_size == 0:
+            pair_frames = len(self.entries) // frame_size
+            pair_dense = pair_frames > 0
+            for f in range(min(pair_frames, 4)):
+                block = self.entries[f * frame_size:(f + 1) * frame_size]
+                bones = [b for _, _, b, _ in block]
+                if any(b is None for b in bones):
+                    pair_dense = False
+                    break
+                if len(set(bones)) != old_count or sorted(set(bones)) != list(range(old_count)):
+                    pair_dense = False
+                    break
+                if any(bones[i] != bones[i + 1] for i in range(0, len(bones) - 1, 2)):
+                    pair_dense = False
+                    break
 
         new_states: List[RawBoneInitialState] = []
         for ni in range(new_bone_count):
@@ -804,24 +853,78 @@ class AnimationAsset:
         self.initial_states = new_states
         self.bone_count = new_bone_count
 
+        def _retag(typ: int, sub: Optional[int], raw: bytes, bone_idx: int):
+            buf = bytearray(raw)
+            if typ == 0:
+                struct.pack_into("<I", buf, 2, bone_idx)
+            else:
+                buf[0] = (buf[0] & 0x0F) | ((bone_idx & 0x0F) << 4)
+                buf[1] = (buf[1] & 0xC0) | ((bone_idx >> 4) & 0x3F)
+            return (typ, sub, bone_idx, buf)
+
+        inserted = [ni for ni in range(new_bone_count) if ni not in new_to_old]
+        if pair_dense and inserted and complete_frames:
+            filled: List[Tuple[int, Optional[int], Optional[int], bytearray]] = []
+            for f in range(pair_frames):
+                block = self.entries[f * frame_size:(f + 1) * frame_size]
+                by_old = {block[i][2]: (block[i], block[i + 1]) for i in range(0, frame_size, 2)}
+                for i in range(0, frame_size, 2):
+                    nb = old_to_new[block[i][2]]
+                    if nb is None:
+                        continue
+                    filled.append(_retag(block[i][0], block[i][1], block[i][3], nb))
+                    filled.append(_retag(block[i + 1][0], block[i + 1][1], block[i + 1][3], nb))
+                for ni in inserted:
+                    src_ni = None
+                    if (ni - 1) in new_to_old:
+                        src_ni = ni - 1
+                    elif (ni + 1) in new_to_old:
+                        src_ni = ni + 1
+                    if src_ni is None:
+                        src_ni = min(new_to_old)
+                    src_pair = by_old[new_to_old[src_ni]]
+                    filled.append(_retag(src_pair[0][0], src_pair[0][1], src_pair[0][3], ni))
+                    filled.append(_retag(src_pair[1][0], src_pair[1][1], src_pair[1][3], ni))
+            self.entries = filled
+            return
+
+        if dense and inserted and complete_frames:
+            filled: List[Tuple[int, Optional[int], Optional[int], bytearray]] = []
+            for s in range(steps):
+                block = self.entries[s * old_count:(s + 1) * old_count]
+                by_old = {b: (typ, sub, raw) for typ, sub, b, raw in block}
+                for ni in range(new_bone_count):
+                    oi = new_to_old.get(ni)
+                    if oi is not None:
+                        typ, sub, raw = by_old[oi]
+                        filled.append(_retag(typ, sub, raw, ni))
+                        continue
+                    # Inserted bone: reuse the nearest sibling's keyframe as a static pose so the
+                    # per-frame entry count stays equal to bone_count.
+                    src_ni = None
+                    if (ni - 1) in new_to_old:
+                        src_ni = ni - 1
+                    elif (ni + 1) in new_to_old:
+                        src_ni = ni + 1
+                    if src_ni is None:
+                        src_ni = min(new_to_old)
+                    typ, sub, raw = by_old[new_to_old[src_ni]]
+                    filled.append(_retag(typ, sub, raw, ni))
+            self.entries = filled
+            return
+
         new_entries: List[Tuple[int, Optional[int], Optional[int], bytearray]] = []
         for typ, sub, bone, raw in self.entries:
             if bone is None:  # type=0, subtype=2 sound event
                 new_entries.append((typ, sub, None, raw))
                 continue
-            if not (0 <= bone < len(old_to_new)):
-                raise ValueError(f"Animation keyframe bone index {bone} out of old range [0, {len(old_to_new)})")
+            if not (0 <= bone < old_count):
+                raise ValueError(f"Animation keyframe bone index {bone} out of old range [0, {old_count})")
             nb = old_to_new[bone]
             if nb is None:
                 # Bone was removed in new skeleton: drop keyframe
                 continue
-            buf = bytearray(raw)
-            if typ == 0:
-                struct.pack_into("<I", buf, 2, nb)
-            else:
-                buf[0] = (buf[0] & 0x0F) | ((nb & 0x0F) << 4)
-                buf[1] = (buf[1] & 0xC0) | ((nb >> 4) & 0x3F)
-            new_entries.append((typ, sub, nb, buf))
+            new_entries.append(_retag(typ, sub, raw, nb))
         self.entries = new_entries
 
     def _serialize_half(self, fsize_val: int) -> bytes:
@@ -1975,7 +2078,29 @@ class UnitTocFile:
             for vmi in van_unit.mesh_infos:
                 if vmi.transform_index < len(van_unit.name_hashes) and van_unit.name_hashes[vmi.transform_index] == mod_hash:
                     return vmi
+        # Fallback for mods that renamed their mesh nodes (Blender duplicate names such as
+        # "g_helmet.001", custom object names, ...): when the vanilla unit has exactly one render
+        # mesh on the same LOD level, that mesh is unambiguous, so use it instead of skipping.
+        if mod_mi.lod_index >= 0:
+            same_lod = [vmi for vmi in van_unit.mesh_infos if vmi.lod_index == mod_mi.lod_index]
+            if len(same_lod) == 1:
+                return same_lod[0]
         return None
+
+    def count_unmatched_render_meshes(self, van_unit: "UnitTocFile") -> int:
+        """Render meshes (lod >= 0) that have no vanilla counterpart, so their origin cannot be compared.
+
+        ``_find_matching_vanilla_mesh`` needs either the same ``mesh_id`` or the same node hash.
+        Armor mods that rename their mesh nodes (e.g. a custom ``g_body`` clone) end up unmatched and
+        are silently skipped by the origin pass; this helper lets the caller surface that instead.
+        """
+        count = 0
+        for mi in self.mesh_infos:
+            if mi.lod_index < 0:
+                continue
+            if self._find_matching_vanilla_mesh(mi, van_unit) is None:
+                count += 1
+        return count
 
     def find_origin_mismatches(
         self,

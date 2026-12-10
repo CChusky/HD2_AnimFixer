@@ -105,6 +105,10 @@ STRINGS: Dict[str, Dict[str, str]] = {
         "zh": "Unit {uid} 需要平移原点以对齐原版，但缺少可用的 .gpu_resources 缓冲 ({err})，已跳过原点修正。",
         "en": "Unit {uid} needs origin alignment to vanilla, but lacks a valid .gpu_resources buffer ({err}); skipped origin fix.",
     },
+    "fix.origin_unmatched": {
+        "zh": "Unit {uid}: 有 {count} 个渲染网格在原版 Unit 里找不到对应网格（mesh_id 与节点名都对不上），无法比较原点，已跳过这些网格；如该模组确实存在原点偏移，请把此提示一并报告。",
+        "en": "Unit {uid}: {count} render mesh(es) have no vanilla counterpart (neither mesh id nor node name matched), so their origins could not be compared and were skipped; report this line together with the mod if an origin offset is suspected.",
+    },
     "fix.all_matched_units": {
         "zh": "已检查 {anims} 个动画、{sms} 个状态机、{units} 个模型 Unit：全部骨架与原点均与当前游戏版本一致，无需修复。",
         "en": "Checked {anims} animation(s), {sms} state machine(s), and {units} unit(s): all skeletons and origins match current game data.",

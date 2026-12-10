@@ -496,6 +496,11 @@ def process_patch_bundle(
                 cand_van = game_index.get_vanilla_unit(hx)
                 if cand_van is not None:
                     mismatches = u_toc.find_origin_mismatches(cand_van)
+                    unmatched = u_toc.count_unmatched_render_meshes(cand_van)
+                    if unmatched:
+                        report.warnings.append(
+                            tr("fix.origin_unmatched", lang=lang, uid=hx, count=unmatched)
+                        )
                     if mismatches:
                         # Check GPU buffer availability if any mismatched mesh has vertices
                         gpu_err: Optional[str] = None
