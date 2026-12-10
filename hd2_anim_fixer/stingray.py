@@ -886,6 +886,7 @@ class AnimationAsset:
                     filled.append(_retag(src_pair[0][0], src_pair[0][1], src_pair[0][3], ni))
                     filled.append(_retag(src_pair[1][0], src_pair[1][1], src_pair[1][3], ni))
             self.entries = filled
+            self.sort_entries_time_major()
             return
 
         if dense and inserted and complete_frames:
@@ -911,6 +912,7 @@ class AnimationAsset:
                     typ, sub, raw = by_old[new_to_old[src_ni]]
                     filled.append(_retag(typ, sub, raw, ni))
             self.entries = filled
+            self.sort_entries_time_major()
             return
 
         new_entries: List[Tuple[int, Optional[int], Optional[int], bytearray]] = []
@@ -926,6 +928,35 @@ class AnimationAsset:
                 continue
             new_entries.append(_retag(typ, sub, raw, nb))
         self.entries = new_entries
+        self.sort_entries_time_major()
+
+
+    @staticmethod
+    def _entry_time_ms(typ: int, raw: bytes) -> float:
+        """Decode the entry timestamp in milliseconds (extended entries use a float in seconds)."""
+        if typ == 0:
+            return struct.unpack_from("<f", raw, 6)[0] * 1000.0
+        d0, d1, d2, d3 = raw[0], raw[1], raw[2], raw[3]
+        return float(((d0 & 0x0F) << 16) | (d3 << 8) | d2)
+
+    def sort_entries_time_major(self) -> None:
+        """Rewrite the keyframe stream in the engine's canonical order: time first, then bone index.
+
+        The engine-authored 91-bone assets are stored time-major (all bones of a frame together,
+        ascending bone index); a stream left in third-party exporter order (bone-major) plays back
+        fine only while the animation bone count differs from the skeleton, but crashes once the
+        counts match.  Sorting into (time, bone) order reproduces the engine layout.
+        """
+        def key(e):
+            typ, _sub, _bone, raw = e
+            return (self._entry_time_ms(typ, raw), e[2])
+
+        # Sound-event entries (bone is None) carry no bone/time of their own; keep them at their
+        # original stream positions and only reorder the bone keyframes.
+        positions = [i for i, e in enumerate(self.entries) if e[2] is not None]
+        ordered = sorted((self.entries[i] for i in positions), key=key)
+        for pos, entry in zip(positions, ordered):
+            self.entries[pos] = entry
 
     def _serialize_half(self, fsize_val: int) -> bytes:
         h1 = len(self.hashes1) // 8

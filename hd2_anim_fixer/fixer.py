@@ -188,6 +188,7 @@ def process_patch_bytes(
     allow_low_confidence: bool = False,
     fix_units: bool = True,
     fix_origins: bool = True,
+    fix_anims: bool = True,
     reverse: bool = False,
     lang: Optional[str] = None,
 ) -> Tuple[PatchFixReport, Optional[bytes]]:
@@ -204,6 +205,7 @@ def process_patch_bytes(
         allow_low_confidence=allow_low_confidence,
         fix_units=fix_units,
         fix_origins=fix_origins,
+        fix_anims=fix_anims,
         reverse=reverse,
         lang=lang,
     )
@@ -223,6 +225,7 @@ def process_patch_bundle(
     allow_low_confidence: bool = False,
     fix_units: bool = True,
     fix_origins: bool = True,
+    fix_anims: bool = True,
     reverse: bool = False,
     lang: Optional[str] = None,
 ) -> Tuple[PatchFixReport, Optional[bytes], Optional[bytes]]:
@@ -272,7 +275,17 @@ def process_patch_bundle(
 
     report.total_anims = len(anim_recs)
     report.total_units = len(unit_recs)
+    skipped_anim_assets = 0
+    if not fix_anims:
+        skipped_anim_assets = len(anim_recs) + len(sm_recs)
+        if skipped_anim_assets:
+            report.warnings.append(tr("fix.anims_skipped_by_flag", lang=lang, count=skipped_anim_assets))
+        anim_recs = []
+        sm_recs = []
     if not anim_recs and not sm_recs and not unit_recs:
+        if skipped_anim_assets:
+            report.status = "WARNING"
+            return report, None, None
         report.details.append(tr("fix.no_anim_or_sm", lang=lang))
         return report, None, None
 
@@ -800,6 +813,7 @@ def fix_targets(
     allow_low_confidence: bool = False,
     fix_units: bool = True,
     fix_origins: bool = True,
+    fix_anims: bool = True,
     zip_in_place: bool = False,
     reverse: bool = False,
     progress_cb: Optional[Callable[[str], None]] = None,
@@ -839,6 +853,7 @@ def fix_targets(
                 allow_low_confidence=allow_low_confidence,
                 fix_units=fix_units,
                 fix_origins=fix_origins,
+                fix_anims=fix_anims,
                 reverse=reverse,
                 lang=lang,
             )
@@ -893,6 +908,7 @@ def fix_targets(
                             allow_low_confidence=allow_low_confidence,
                             fix_units=fix_units,
                             fix_origins=fix_origins,
+                            fix_anims=fix_anims,
                             reverse=reverse,
                             lang=lang,
                         )

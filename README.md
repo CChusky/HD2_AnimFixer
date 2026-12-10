@@ -77,6 +77,11 @@ python -m unittest discover -s tests -v
 
 ## Changelog
 
+### v1.3.3
+
+- **Fix: animation crash on playback after fixing (weapon / TPV packs).** Engine-authored animations store keyframes time-major with ascending bone index per timestamp, while third-party exporters write them bone-major. The engine tolerates that while the animation bone count differs from the skeleton, but once the clip is upgraded to 91 bones it parses the stream in canonical order, so the mismatched order desynchronises and crashes. `remap_bones` now sorts keyframes by `(time, bone index)` after remapping bone indices and completing the per-frame keyframes for inserted bones (sound-event entries keep their positions).
+- Other fixes as in v1.3.2 (LOD fallback for renamed mesh nodes, explicit warnings instead of silent skips, version banner).
+
 ### v1.3.2
 
 - **Fix: crash after fixing weapon / TPV animation packs.** Some mods key every bone on every frame (uniform keyframe layout, `entries = bone_count × keys_per_frame`). The 90 → 91 skeleton upgrade only remapped bone indices and never inserted keyframes for the added bone, so the header claimed one more bone than each frame actually contained; the engine then mis-walked the frame stream and crashed. Both uniform layouts (1 key per bone per frame, 2 keys per bone per frame) are now detected and completed for every added bone.

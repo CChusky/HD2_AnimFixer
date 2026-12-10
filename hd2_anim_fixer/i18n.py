@@ -105,6 +105,10 @@ STRINGS: Dict[str, Dict[str, str]] = {
         "zh": "Unit {uid} 需要平移原点以对齐原版，但缺少可用的 .gpu_resources 缓冲 ({err})，已跳过原点修正。",
         "en": "Unit {uid} needs origin alignment to vanilla, but lacks a valid .gpu_resources buffer ({err}); skipped origin fix.",
     },
+    "fix.anims_skipped_by_flag": {
+        "zh": "已按参数跳过 {count} 个动画/状态机资产的重映射（--no-anims），这些资产保持原样未修改。",
+        "en": "{count} animation/state-machine asset(s) were left untouched because --no-anims was given.",
+    },
     "fix.origin_unmatched": {
         "zh": "Unit {uid}: 有 {count} 个渲染网格在原版 Unit 里找不到对应网格（mesh_id 与节点名都对不上），无法比较原点，已跳过这些网格；如该模组确实存在原点偏移，请把此提示一并报告。",
         "en": "Unit {uid}: {count} render mesh(es) have no vanilla counterpart (neither mesh id nor node name matched), so their origins could not be compared and were skipped; report this line together with the mod if an origin offset is suspected.",
@@ -210,6 +214,7 @@ STRINGS: Dict[str, Dict[str, str]] = {
     "cli.arg.force_custom": {"zh": "即使补丁自带修改版 .bones 也强制重映射动画", "en": "Force remap even if the patch overrides .bones itself"},
     "cli.arg.no_units": {"zh": "跳过模型 Unit 内嵌 55 骨架 (cha_avatar) 迁移", "en": "Skip migrating outdated 55 skeleton (cha_avatar) inside .unit files"},
     "cli.arg.no_origins": {"zh": "跳过模型 Unit 原版原点位置对齐修正", "en": "Skip reconfirming/aligning .unit mesh origins to vanilla"},
+    "cli.arg.no_anims": {"zh": "跳过动画/状态机重映射（仅修 Unit 骨架与原点）", "en": "Skip animation/state-machine remapping (only fix unit skeletons and origins)"},
     "cli.arg.allow_low": {"zh": "允许较低置信度的初始姿态推断映射", "en": "Allow lower-confidence fallback pose inference"},
     "cli.arg.snapshot": {"zh": "保存当前游戏全套原版骨骼到历史快照库，供后续版本更新使用", "en": "Snapshot all current vanilla skeletons into history store for future game updates"},
     "cli.arg.rebuild": {"zh": "强制重建当前游戏资产缓存", "en": "Force rebuild of current game asset index cache"},

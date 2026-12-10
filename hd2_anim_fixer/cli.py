@@ -67,6 +67,7 @@ def build_parser(lang: str) -> argparse.ArgumentParser:
     p.add_argument("--force-custom-bones", action="store_true", help=tr("cli.arg.force_custom", lang=lang))
     p.add_argument("--no-units", dest="fix_units", action="store_false", default=True, help=tr("cli.arg.no_units", lang=lang))
     p.add_argument("--no-origins", dest="fix_origins", action="store_false", default=True, help=tr("cli.arg.no_origins", lang=lang))
+    p.add_argument("--no-anims", dest="fix_anims", action="store_false", default=True, help=tr("cli.arg.no_anims", lang=lang))
     p.add_argument("--allow-low-confidence", action="store_true", help=tr("cli.arg.allow_low", lang=lang))
     p.add_argument("--snapshot", action="store_true", help=tr("cli.arg.snapshot", lang=lang))
     p.add_argument("--rebuild-index", action="store_true", help=tr("cli.arg.rebuild", lang=lang))
@@ -130,6 +131,7 @@ def main(argv: Optional[List[str]] = None) -> int:
             allow_low_confidence=args.allow_low_confidence,
             fix_units=args.fix_units,
             fix_origins=args.fix_origins,
+            fix_anims=args.fix_anims,
             zip_in_place=args.zip_in_place,
             reverse=args.reverse,
             progress_cb=print,
