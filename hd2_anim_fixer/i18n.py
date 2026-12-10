@@ -109,6 +109,14 @@ STRINGS: Dict[str, Dict[str, str]] = {
         "zh": "已检查 {anims} 个动画、{sms} 个状态机、{units} 个模型 Unit：全部骨架与原点均与当前游戏版本一致，无需修复。",
         "en": "Checked {anims} animation(s), {sms} state machine(s), and {units} unit(s): all skeletons and origins match current game data.",
     },
+    "fix.units_skipped_by_flag": {
+        "zh": "已按参数跳过 {count} 个模型 Unit 的 55 骨架检查/更新（--no-units，或 GUI 未勾选「更新旧版 55 骨架」），这些 Unit 未做任何修复。",
+        "en": "{count} unit(s) skipped for 55-skeleton check/update because unit fixing is disabled (--no-units or the GUI option is off); those units were not repaired.",
+    },
+    "fix.cha_master_missing": {
+        "zh": "游戏数据索引中找不到主骨架 cha_avatar ({cha})，无法判断 {count} 个内嵌完整骨架的模型 Unit 是否需要升级：请确认「游戏 data」目录指向最新版 Helldivers 2（或用 --game-data 指定），必要时删除工具 cache 目录后重建索引。",
+        "en": "Master skeleton cha_avatar ({cha}) is missing from the game index, so {count} unit(s) with a full embedded skeleton could not be checked: make sure the game data folder points at the current Helldivers 2 build (or pass --game-data), and delete the tool cache dir to rebuild the index if needed.",
+    },
     "fix.all_matched_units_rev": {
         "zh": "已检查 {anims} 个动画、{sms} 个状态机、{units} 个模型 Unit：无需执行反向降级（已为目标旧版骨架或无历史对照）。",
         "en": "Checked {anims} animation(s), {sms} state machine(s), and {units} unit(s): no reverse downgrade needed (already legacy or no historical target).",
@@ -208,6 +216,10 @@ STRINGS: Dict[str, Dict[str, str]] = {
         "en": "Snapshot updated: +{added} new entries ({total} total skeletons recorded) -> {path}",
     },
     "cli.summary_hdr": {"zh": "\n================ 处理结果汇总 ================", "en": "\n================ Summary ================"},
+    "cli.version_banner": {
+        "zh": "HD2_AnimFixer v{version}（注意：模型 Unit 的 55 骨架修复从 v1.2.0 起才支持，旧版会显示「补丁中不包含动画或状态机资源」并拒绝修复）",
+        "en": "HD2_AnimFixer v{version} (note: unit 55-skeleton repair requires v1.2.0+; older builds report \"no animation or state machine assets\" and refuse to fix)",
+    },
     "cli.report_line": {
         "zh": "{tag} {label} (动画={fixed}/{total}, 状态机={sms}, 模型Unit={units}, 原点={origins})",
         "en": "{tag} {label} (anims={fixed}/{total}, sms={sms}, units={units}, origins={origins})",

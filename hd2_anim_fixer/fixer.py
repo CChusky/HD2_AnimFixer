@@ -420,6 +420,23 @@ def process_patch_bundle(
 
     # Inspect .unit assets for embedded 55 skeleton (cha_avatar) migration/downgrade and vanilla origin mismatches
     target_cha: Optional[UnitTocFile] = game_index.get_vanilla_unit(CHA_AVATAR_ID_HEX) if (fix_units and unit_recs) else None
+
+    # --- Make silent skips loud: these are the usual causes of "the fixer says nothing to fix" reports ---
+    if unit_recs and not fix_units and not reverse:
+        report.warnings.append(tr("fix.units_skipped_by_flag", lang=lang, count=len(unit_recs)))
+    if fix_units and unit_recs and target_cha is None:
+        rig_like = 0
+        for rec in unit_recs:
+            try:
+                probe = UnitTocFile.from_bytes(rec.payload)
+            except Exception:
+                continue
+            if len(probe.name_hashes) > 80:
+                rig_like += 1
+        if rig_like:
+            report.warnings.append(
+                tr("fix.cha_master_missing", lang=lang, count=rig_like, cha=CHA_AVATAR_ID_HEX)
+            )
     cha_added_hashes: List[int] = []
     cha_rev_overrides: Dict[int, Tuple[Tuple[float, ...], Tuple[float, ...]]] = {}
     can_reverse_cha = False

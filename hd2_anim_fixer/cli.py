@@ -8,6 +8,7 @@ import sys
 from pathlib import Path
 from typing import List, Optional
 
+from . import __version__
 from .fixer import PatchFixReport, fix_targets
 from .game_index import BoneSnapshotStore, GameIndex, find_game_data_dir
 from .i18n import detect_system_lang, set_default_lang, tr
@@ -109,6 +110,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         print(tr("err.no_game_data", lang=lang), file=sys.stderr)
         return 2
 
+    print(tr("cli.version_banner", lang=lang, version=__version__))
     print(tr("cli.game_dir", lang=lang, path=data_dir))
     with GameIndex(data_dir, progress_cb=print, force_rebuild=args.rebuild_index, lang=lang) as gi:
         snapshots = BoneSnapshotStore()

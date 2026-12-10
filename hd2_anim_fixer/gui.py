@@ -468,6 +468,8 @@ class AnimFixerGUI:
         else:
             mode_key = "gui.mode.fix_rev" if is_rev else "gui.mode.fix"
         mode_lbl = tr(mode_key, lang=lang)
+        from . import __version__
+        self._append_log(tr("cli.version_banner", lang=lang, version=__version__))
         self._append_log(tr("gui.log.start", lang=lang, mode=mode_lbl, count=len(targets_copy)))
 
         def _worker():
